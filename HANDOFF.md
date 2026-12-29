@@ -20,8 +20,9 @@ python3 -m experiments.replay
 | 観点 | 確認したこと | まだ分からないこと |
 | --- | --- | --- |
 | サーボ | [181点の角度指令と12系統のゼロ調整](experiments/01-servo.md)を公式の計算と比較 | 軸が実際に動いた角度、荷重によるずれ |
-| 直進 | [歩行6試行](experiments/02-walking.md)、[10周期の測定値](experiments/data/walk-10.csv)、[午後のトロット・10周期・電圧記録](experiments/05-trot-and-power.md)。外付けカメラ搭載で約50cmは目視の概算 | 移動距離のばらつき、左ドリフト量、満充電時のトロット完走可否 |
-| 姿勢 | [脚を1mmずつ指令して再測定](docs/lesson02.md)、[左後ろ脚の接地確認とヨガマットでの傾き復帰](experiments/05-trot-and-power.md) | 硬い床とヨガマットの比較、歩行後に毎回同じ姿勢へ戻るか |
+| 直進 | [歩行6試行](experiments/02-walking.md)、[10周期の測定値](experiments/data/walk-10.csv)、[午後のトロット・10周期・電圧記録](experiments/05-trot-and-power.md)、[トロット初動作（0.50s）・ミニトロット（0.40s）](experiments/06-touch-led-and-trot.md)。外付けカメラ搭載で約50cmは目視の概算 | 移動距離のばらつき、左ドリフト量、`P8` 復旧後のトロット安定性 |
+| 姿勢 | [脚を1mmずつ指令して再測定](docs/lesson02.md)、[左後ろ脚の接地確認とヨガマットでの傾き復帰](experiments/05-trot-and-power.md)、[`P7`/`P8` 単体切り分け](experiments/06-touch-led-and-trot.md) | **`P8`（右前・下）不動作の原因特定**、硬い床とヨガマットの比較 |
+| タッチ・LED | [D2/D3・しっぽ・音声・RGBStrip 連動](experiments/06-touch-led-and-trot.md)（非ブロッキング化で全4種検出） | — |
 | 箱の回避 | [検知・停止・左右の測距](docs/lesson03.md)を実機で確認。左右の旋回指令は模擬テストを通過 | 実際の旋回角、横への移動量、箱との最小間隔、通過の成否 |
 | 撮影と音声 | [内蔵カメラの調査](experiments/camera-csi.md)、[外付けカメラ、マイク、発話、LED](experiments/04-peripherals.md) | 内蔵カメラの故障箇所。映像は自律歩行の入力に使っていない |
 

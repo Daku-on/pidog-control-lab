@@ -2,7 +2,7 @@
 
 SunFounder PiDog の四脚ロボットを使って、角度の指令が脚の動きになるまでを調べる制御工学の学習記録です。
 
-**[開発の引き継ぎと次の実験](HANDOFF.md)** · [歩行の記録](experiments/02-walking.md) · [箱の測距データ](experiments/03-sweep.md) · [カメラと音声](experiments/04-peripherals.md) · [トロット低電圧・10周期・左後脚比較](experiments/05-trot-and-power.md)
+**[開発の引き継ぎと次の実験](HANDOFF.md)** · [歩行の記録](experiments/02-walking.md) · [箱の測距データ](experiments/03-sweep.md) · [カメラと音声](experiments/04-peripherals.md) · [トロット低電圧・10周期・左後脚比較](experiments/05-trot-and-power.md) · [タッチ＋LED連動・トロット初動作・P8切り分け](experiments/06-touch-led-and-trot.md)
 
 外付けカメラを載せた状態で連続10周期、目視で約50cm前進しました。箱の前では左右6方向ずつ測り、進路を確定できず停止しました。実機での箱の回避は未確認です。
 
