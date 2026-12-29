@@ -2,6 +2,10 @@
 
 SunFounder PiDog の四脚ロボットを使って、角度の指令が脚の動きになるまでを調べる制御工学の学習記録です。
 
+**[開発の引き継ぎと次の実験](HANDOFF.md)** · [歩行の記録](experiments/02-walking.md) · [箱の測距データ](experiments/03-sweep.md) · [カメラと音声](experiments/04-peripherals.md)
+
+外付けカメラを載せた状態で連続10周期、目視で約50cm前進しました。箱の前では左右6方向ずつ測り、進路を確定できず停止しました。実機での箱の回避は未確認です。
+
 ## 01　0度を指示すると、信号は何秒オンになる？
 
 Robot HAT の設定では、0度の指令は **20ミリ秒ごとに1.5ミリ秒オン** に相当します。Python で角度から信号の長さを計算し、公式ライブラリが出す指令と比較しました。
@@ -10,11 +14,23 @@ Robot HAT の設定では、0度の指令は **20ミリ秒ごとに1.5ミリ秒�
 | --- | --- |
 | −90度から＋90度までの整数角度 | 181点すべてで公式の計算値と一致 |
 | ゼロ調整の指令順序 | 全12チャンネルで10度から0度の順、合計24指令 |
-| 実際の電気信号・軸の角度 | 未測定。組み立て時に確認予定 |
+| 実際の電気信号・軸の角度 | 未測定。組み立て後の姿勢は目視とセンサーで確認 |
 
 [初めての方向けの解説](docs/lesson01.md) · [計算コード](src/lesson01.py) · [実験記録と再現手順](experiments/01-servo.md)
 
-## 手元で試す
+## 02　歩いたあとの傾きを自分で直せる？
+
+四足が床に着いていても、胴体には傾きが残ることがあります。たこぱいが歩行後に自分で傾きを測り、脚の長さの指令を少し変えて、その効果を測り直す処理を作りました。実機では同じ1mmの指令でも効果に差が出ました。
+
+[フィードバック制御の解説と実測値](docs/lesson02.md) · [補正の計算](src/tacopi_posture.py) · [歩行への組み込み](src/tacopi_walk.py) · [自動テスト](tests/test_posture.py)
+
+## 03　超音波が返ってこないとき、進んでいい？
+
+正面と左右の距離から、前進・停止・左右どちらかへの旋回を選びます。たこぱいが箱の前で止まった例を使って、測定できない場合の判断も記録しました。
+
+[距離の読み方と実験記録](docs/lesson03.md) · [自律歩行](src/tacopi_patrol.py) · [判断のテスト](tests/test_patrol.py)
+
+## 実機を動かさずに試す
 
 Python 3.10 以降の標準ライブラリだけで試せます。下のコマンドはモーターを動かしません。
 
@@ -23,10 +39,11 @@ git clone https://github.com/Daku-on/pidog-control-lab.git
 cd pidog-control-lab
 python3 -m src.lesson01
 python3 -m unittest discover -s tests -v
+python3 -m experiments.replay
 ```
 
 [公式コードとの比較](experiments/01-servo.md)は Raspberry Pi 上で別途実行します。
 
 ## 使用機材と次の実験
 
-Raspberry Pi 4 Model B（8GB）と PiDog Standard（V1、Robot HAT V4）を使用します。次は、サーボを基準位置に合わせ、脚を取り付けたときの姿勢を記録します。
+Raspberry Pi 4 Model B（8GB）と PiDog Standard（V1、Robot HAT V4）を使用します。次は正面の箱の有無だけを変え、左32°と35°で近い反射と遠い反射が混ざる原因を調べます。

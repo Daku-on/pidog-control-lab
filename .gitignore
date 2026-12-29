@@ -7,3 +7,11 @@ __pycache__/
 .ssh/
 .DS_Store
 reference-pidog/
+.posture.json
+.posture.tmp
+.posture.lock
+.patrol-stop
+.patrol-head-active
+.speech.lock
+tools/mac/tacopai-*.jpg
+tools/mac/.tacopai-photo.*
