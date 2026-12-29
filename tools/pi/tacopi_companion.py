@@ -1,0 +1,943 @@
+"""たこぱい なでなで＋オフライン日本語音声応答モード。
+タッチ(D2/D3)・しっぽ(P9)・胸LED(0x74)・USBマイク(Vosk)・発話(tacopi-say)を連動。
+脚サーボには一切指令を送らない。
+"""
+
+import argparse
+from array import array
+from collections import deque
+import fcntl
+import io
+import json
+from math import sqrt
+import os
+from pathlib import Path
+import random
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+from time import monotonic, sleep
+import wave
+
+
+def force_ipv4_dns():
+    """IPv6 AAAA DNS タイムアウト(約5秒)を回避するため IPv4 のみを使う。"""
+    try:
+        import urllib3.util.connection as urllib3_cn
+
+        urllib3_cn.allowed_gai_family = lambda: socket.AF_INET
+    except Exception:
+        pass
+
+from pidog.dual_touch import DualTouch
+
+ROOT = Path(__file__).resolve().parent
+SAY_BIN = str(ROOT / "tacopi-say")
+DEFAULT_MODEL = str(ROOT / "models" / "vosk-model-small-ja-0.22")
+
+LABELS = {
+    "L": "後ろタッチ (D2)",
+    "R": "前タッチ (D3)",
+    "LS": "後ろ→前になでた！",
+    "RS": "前→後ろになでた！",
+}
+
+LED_IDLE = ("boom", "cyan", 0.6, 0.7)
+LED_MAP = {
+    "RS": ("boom", "pink", 2.0, 1.0),
+    "LS": ("boom", "red", 2.4, 1.0),
+    "R": ("boom", "green", 1.6, 1.0),
+    "L": ("boom", "yellow", 1.6, 1.0),
+    "VOICE_HAPPY": ("boom", "pink", 2.0, 1.0),
+    "VOICE_OK": ("boom", "green", 1.8, 1.0),
+    "VOICE_WARN": ("boom", "yellow", 1.8, 1.0),
+    "VOICE_LISTEN": ("boom", "cyan", 1.6, 1.0),
+}
+LED_HOLD_SEC = 3.0
+
+FILLERS = (
+    "えーと", "えっと", "ええと", "えーっと", "あのー", "あの", "その", "うんと", "うん", "あー", "えー", "うー", "んー",
+)
+NOISE_WORDS = {"", "あ", "い", "う", "え", "お", "ん", "は", *FILLERS}
+
+
+def pick_reply(raw_text):
+    tokens = [tok for tok in raw_text.split() if tok not in FILLERS]
+    clean = "".join(tokens).strip("。、！？!?.,…・「」『』 ")
+    for punc in ("。", "、", "！", "？", "!", "?", "・", "…"):
+        clean = clean.replace(punc, "")
+    for f in FILLERS:
+        if clean.startswith(f):
+            clean = clean[len(f):]
+    if not clean or clean in NOISE_WORDS:
+        return None
+    if any(k in clean for k in ("おはよう", "おはよ", "お早う")):
+        return "おはよう。きょうもいっしょにあそぼうね。", "VOICE_OK", True
+    if clean in ("今日は", "今日わ", "日は", "日わ", "にちは", "にちわ", "んにちは", "こにちは") or any(
+        k in clean for k in ("こんにちは", "こんにちわ", "こんにち", "やあ", "ハロー", "はろー")
+    ):
+        return "こんにちは。たこぱいだよ。なでてほしいな。", "VOICE_OK", True
+    if clean in ("今晩は", "今晩わ") or any(k in clean for k in ("こんばんは", "こんばんわ")):
+        return "こんばんは。ごはんどきかな。", "VOICE_OK", False
+    if any(k in clean for k in ("おやすみ", "お休み", "ばいばい", "バイバイ", "またね", "さよなら")):
+        return "またいっしょにあそぼうね。おやすみ。", "VOICE_LISTEN", False
+    if any(k in clean for k in ("かわいい", "可愛い", "いいこ", "いい子", "えらい", "偉い", "すごい", "凄い", "すき", "好き", "だいすき", "大好き", "愛し")):
+        return (
+            random.choice(
+                [
+                    "えへへ、うれしいな。",
+                    "もっとほめてほしいな。",
+                    "しっぽがとまらないよ。",
+                ]
+            ),
+            "VOICE_HAPPY",
+            True,
+        )
+    if any(k in clean for k in ("ありがとう", "ありがと", "有難う", "助かる")):
+        return "どういたしまして。うれしいな。", "VOICE_HAPPY", True
+    if any(k in clean for k in ("なで", "よしよし", "撫で")):
+        return "なでなで、だいすきだよ。", "VOICE_HAPPY", True
+    if any(k in clean for k in ("元気", "げんき", "だいじょうぶ", "大丈夫", "調子", "ちょうし", "足", "あし", "脚", "右前", "みぎまえ")):
+        return "げんきだよ。みぎまえのあしは、いまおやすみちゅうだよ。", "VOICE_WARN", False
+    if clean in ("犬", "湾", "1", "１", "はう", "はん", "わう", "わうん", "ワン") or any(
+        k in clean for k in ("わん", "ワン", "わんわん", "ワンワン", "吠え", "ほえて", "なけ", "泣け", "鳴け", "犬", "いぬ", "イヌ", "ワンコ", "わんこ", "おワン", "おわん")
+    ):
+        return "わんわん。たこぱい、げんきいっぱいだよ。", "VOICE_WARN", True
+    if any(k in clean for k in ("たこぱい", "たこぴ", "タコパイ", "タコピ", "たこぱ", "蛸ぱい", "蛸パイ", "凧ぱい", "たこばい", "もしもし", "ねえ", "おーい")):
+        return "はーい、たこぱいだよ。なにかようかな。", "VOICE_LISTEN", True
+    if any(k in clean for k in ("疲れた", "つかれた", "眠い", "ねむい")):
+        return "おつかれさま。いっしょにのんびりしようね。", "VOICE_LISTEN", False
+    if any(k in clean for k in ("何歳", "なまえ", "名前", "だれ", "誰")):
+        return "ぼくはたこぱい。さんふぁうんだーの、いぬがたろぼっとだよ。", "VOICE_OK", True
+    # キーワードに当たらなかった1文字雑音のみスキップ
+    if len(clean) < 2:
+        return None
+    # 短すぎる雑音や長すぎる誤認識を避けつつ、聞き取れた内容を優しく返す
+    if len(clean) <= 18:
+        return f"{clean}、ってきこえたよ。", "VOICE_OK", False
+    return random.choice(["なるほどね。", "きこえたよ。", "そうなんだね。"]), "VOICE_OK", False
+
+
+class LedController:
+    def __init__(self, stop_event):
+        self.stop_event = stop_event
+        self.lock = threading.Lock()
+        self.desired = LED_IDLE
+        self.revert_at = None
+        self.active = None
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def set_event(self, key):
+        if key not in LED_MAP:
+            return
+        with self.lock:
+            self.desired = LED_MAP[key]
+            self.revert_at = monotonic() + LED_HOLD_SEC
+
+    def _run(self):
+        strip = None
+        try:
+            from pidog.rgb_strip import RGBStrip
+
+            strip = RGBStrip(addr=0x74, nums=11)
+            print("LED初期化OK (0x74, 11灯)", flush=True)
+            while not self.stop_event.is_set():
+                now = monotonic()
+                with self.lock:
+                    if self.revert_at is not None and now >= self.revert_at:
+                        self.desired = LED_IDLE
+                        self.revert_at = None
+                    mode = self.desired
+                if mode != self.active:
+                    style, color, bps, brightness = mode
+                    strip.set_mode(
+                        style, color=color, bps=bps, brightness=brightness
+                    )
+                    self.active = mode
+                    print(f"LED切替: {style} {color} brightness={brightness}", flush=True)
+                strip.show()
+        except Exception as exc:
+            print(f"LED停止: {exc}", flush=True)
+        finally:
+            if strip is not None:
+                try:
+                    strip.close()
+                except Exception:
+                    pass
+
+    def join(self):
+        self.thread.join(timeout=2.0)
+
+
+MOOD_TO_LED = {
+    "happy": "VOICE_HAPPY",
+    "ok": "VOICE_OK",
+    "warn": "VOICE_WARN",
+    "listen": "VOICE_LISTEN",
+}
+
+TACOPAI_SYSTEM_PROMPT = (
+    "あなたは「たこぱい」。SunFounder PiDog の小さな犬型ロボットです。"
+    "今は右前の下（P8）の脚が故障してお休み中なので歩けませんが、"
+    "おしゃべり・頭をなでられること・胸のLED・しっぽを振ることが大好きです。"
+    "相手の日本語に、親しみやすく短く1〜2文（目安40文字以内）で答えてください。"
+    "絵文字・顔文字・記号・カッコ書きは使わず、声で読み上げやすい自然な日本語にしてください。"
+    '必ず JSON のみで {"reply":"返答","mood":"happy|ok|warn|listen","wag":trueまたはfalse} を返してください。'
+)
+
+
+class GeminiBrain:
+    def __init__(self, api_key, model="gemini-3.5-flash-lite,gemini-4-hydrogen", max_turns=6):
+        import requests
+
+        self.api_key = api_key
+        self.models = [m.strip() for m in model.split(",") if m.strip()]
+        self.max_turns = max_turns
+        self.history = deque(maxlen=max_turns * 2)
+        self.lock = threading.Lock()
+        self.session = requests.Session()
+
+    def _thinking_config(self, model_name):
+        if "helium" in model_name or "flash-lite" in model_name:
+            return {"thinkingLevel": "minimal"}
+        if "hydrogen" in model_name:
+            return {"thinkingLevel": "low"}
+        return None
+
+    def reply(self, user_text):
+        with self.lock:
+            contents = list(self.history) + [
+                {"role": "user", "parts": [{"text": user_text}]}
+            ]
+        last_exc = None
+        for model_name in self.models:
+            gen_cfg = {
+                "responseMimeType": "application/json",
+                "temperature": 0.7,
+                "maxOutputTokens": 400,
+            }
+            tc = self._thinking_config(model_name)
+            if tc is not None:
+                gen_cfg["thinkingConfig"] = tc
+            payload = {
+                "systemInstruction": {"parts": [{"text": TACOPAI_SYSTEM_PROMPT}]},
+                "contents": contents,
+                "generationConfig": gen_cfg,
+            }
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model_name}:generateContent"
+            )
+            try:
+                resp = self.session.post(
+                    url,
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": self.api_key,
+                    },
+                    json=payload,
+                    timeout=10,
+                )
+                if resp.status_code != 200:
+                    detail = resp.text[:200].replace("\n", " ")
+                    raise RuntimeError(f"{model_name} HTTP {resp.status_code}: {detail}")
+                data = resp.json()
+                parts = (
+                    data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [])
+                )
+                raw = "".join(p.get("text", "") for p in parts).strip()
+                parsed = json.loads(raw)
+                reply_text = str(parsed.get("reply", "")).strip()
+                mood = str(parsed.get("mood", "ok")).strip().lower()
+                wag = bool(parsed.get("wag", False))
+                if not reply_text:
+                    raise RuntimeError(f"{model_name} reply empty")
+                led_key = MOOD_TO_LED.get(mood, "VOICE_OK")
+                with self.lock:
+                    self.history.append({"role": "user", "parts": [{"text": user_text}]})
+                    self.history.append({"role": "model", "parts": [{"text": reply_text}]})
+                print(f"Gemini使用モデル: {model_name}", flush=True)
+                return reply_text, led_key, wag
+            except Exception as exc:
+                last_exc = exc
+                print(f"Gemini試行失敗 ({exc})", flush=True)
+        raise last_exc or RuntimeError("Gemini failed")
+
+
+def elevenlabs_tts_play(
+    text, api_key, voice_id, model_id="eleven_flash_v2_5", session=None, cache=None
+):
+    """ElevenLabs TTS で音声合成し、sndrpihifiberry スピーカーで再生する。"""
+    import requests
+
+    t0 = monotonic()
+    cached = cache.get(text) if cache is not None else None
+    if cached is not None:
+        audio_bytes = cached
+        t_api = 0.0
+    else:
+        url = (
+            f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+            "?output_format=mp3_44100_128"
+        )
+        post = session.post if session is not None else requests.post
+        resp = post(
+            url,
+            headers={
+                "xi-api-key": api_key,
+                "Content-Type": "application/json",
+            },
+            json={
+                "text": text,
+                "model_id": model_id,
+                "voice_settings": {
+                    "stability": 0.5,
+                    "similarity_boost": 0.75,
+                },
+            },
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            detail = resp.text[:200].replace("\n", " ")
+            raise RuntimeError(f"TTS HTTP {resp.status_code}: {detail}")
+        audio_bytes = resp.content
+        t_api = monotonic() - t0
+        if cache is not None and len(text) <= 20 and len(cache) < 16:
+            cache[text] = audio_bytes
+
+    lock_path = ROOT / ".speech.lock"
+    with lock_path.open("a") as lock_f:
+        fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        cards = Path("/proc/asound/cards").read_text(errors="ignore")
+        if "sndrpihifiberry" not in cards:
+            subprocess.run(
+                ["sudo", "-n", "/usr/bin/dtoverlay", "hifiberry-dac"],
+                check=False,
+            )
+            sleep(2)
+        with tempfile.TemporaryDirectory() as tmp:
+            mp3_path = Path(tmp) / "tts.mp3"
+            wav_path = Path(tmp) / "tts.wav"
+            mp3_path.write_bytes(audio_bytes)
+            t1 = monotonic()
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-y",
+                    "-i",
+                    str(mp3_path),
+                    "-ac",
+                    "2",
+                    "-ar",
+                    "48000",
+                    "-af",
+                    "apad=pad_dur=0.2",
+                    str(wav_path),
+                ],
+                check=True,
+                timeout=15,
+            )
+            t_ff = monotonic() - t1
+            t2 = monotonic()
+            subprocess.run(["pinctrl", "set", "20", "op", "dh"], check=True)
+            try:
+                subprocess.run(
+                    [
+                        "aplay",
+                        "-q",
+                        "-D",
+                        "plughw:CARD=sndrpihifiberry,DEV=0",
+                        str(wav_path),
+                    ],
+                    check=True,
+                    timeout=30,
+                )
+            finally:
+                subprocess.run(["pinctrl", "set", "20", "op", "dl"], check=False)
+            t_play = monotonic() - t2
+    print(
+        f"TTS再生完了 (api={t_api:.2f}s ff={t_ff:.2f}s play={t_play:.2f}s)",
+        flush=True,
+    )
+
+
+class Reactor:
+    def __init__(
+        self,
+        use_wag,
+        use_say,
+        led,
+        tts_mode="jtalk",
+        elevenlabs_key=None,
+        voice_id="JBFqnCBsd6RMkjVDRZzb",
+        tts_model="eleven_flash_v2_5",
+    ):
+        self.use_wag = use_wag
+        self.use_say = use_say
+        self.led = led
+        self.tts_mode = tts_mode
+        self.elevenlabs_key = elevenlabs_key
+        self.voice_id = voice_id
+        self.tts_model = tts_model
+        self.tts_session = None
+        self.tts_cache = {}
+        self.tail = None
+        self.wag_lock = threading.Lock()
+        self.wag_busy = False
+        self.say_lock = threading.Lock()
+        self.speech_proc = None
+        self.tts_busy = False
+        self.mute_until = 0.0
+        self.last_touch_react = 0.0
+
+    def is_speaking(self):
+        with self.say_lock:
+            if self.tts_busy:
+                return True
+            if self.speech_proc is not None:
+                if self.speech_proc.poll() is None:
+                    return True
+                self.speech_proc = None
+                self.mute_until = monotonic() + 0.9
+            return monotonic() < self.mute_until
+
+    def _run_elevenlabs_tts(self, text):
+        try:
+            if self.tts_session is None:
+                import requests
+
+                self.tts_session = requests.Session()
+            elevenlabs_tts_play(
+                text,
+                self.elevenlabs_key,
+                self.voice_id,
+                self.tts_model,
+                session=self.tts_session,
+                cache=self.tts_cache,
+            )
+        except Exception as exc:
+            print(f"ElevenLabs TTS失敗 -> OpenJTalkで代用: {exc}", flush=True)
+            try:
+                subprocess.run(
+                    [SAY_BIN, text],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                )
+            except Exception as exc2:
+                print(f"OpenJTalk代用失敗: {exc2}", flush=True)
+        finally:
+            with self.say_lock:
+                self.tts_busy = False
+                self.mute_until = monotonic() + 0.9
+
+    def say(self, text, force=False):
+        if not self.use_say:
+            return False
+        with self.say_lock:
+            if self.tts_busy:
+                return False
+            if self.speech_proc is not None and self.speech_proc.poll() is None:
+                return False
+            if self.tts_mode == "elevenlabs" and self.elevenlabs_key:
+                self.tts_busy = True
+                self.mute_until = monotonic() + 25.0
+                threading.Thread(
+                    target=self._run_elevenlabs_tts, args=(text,), daemon=True
+                ).start()
+                return True
+            self.speech_proc = subprocess.Popen(
+                [SAY_BIN, text],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self.mute_until = monotonic() + 10.0
+            return True
+
+    def _do_wag(self, big=False):
+        try:
+            from robot_hat import Servo
+
+            if self.tail is None:
+                self.tail = Servo(9)
+            seq = (
+                (0, 35, -35, 35, -35, 35, -35, 0)
+                if big
+                else (0, 22, -22, 22, -22, 0)
+            )
+            dt = 0.09 if big else 0.12
+            for ang in seq:
+                self.tail.angle(ang)
+                sleep(dt)
+        except Exception as exc:
+            print(f"しっぽ停止: {exc}", flush=True)
+        finally:
+            with self.wag_lock:
+                self.wag_busy = False
+
+    def wag(self, big=False):
+        if not self.use_wag:
+            return
+        with self.wag_lock:
+            if not self.wag_busy:
+                self.wag_busy = True
+                threading.Thread(
+                    target=self._do_wag, args=(big,), daemon=True
+                ).start()
+
+    def touch_event(self, val):
+        if self.led is not None:
+            self.led.set_event(val)
+        now = monotonic()
+        if now - self.last_touch_react < 0.8:
+            return
+        self.last_touch_react = now
+        phrases = {
+            "RS": "なでなで、うれしいな",
+            "LS": "ぎゃくなでだぞ",
+            "R": "まえをさわったね",
+            "L": "うしろをさわったね",
+        }
+        if val in phrases:
+            self.say(phrases[val])
+        self.wag(big=val in ("RS", "LS"))
+
+    def voice_event(self, heard, reply, led_key, big_wag):
+        if self.led is not None:
+            self.led.set_event(led_key)
+        started = self.say(reply)
+        print(f"VOICE 認識=「{heard}」 -> 返答=「{reply}」 say={started}", flush=True)
+        self.wag(big=big_wag)
+
+    def cleanup(self):
+        with self.say_lock:
+            if self.speech_proc is not None and self.speech_proc.poll() is None:
+                try:
+                    self.speech_proc.terminate()
+                except Exception:
+                    pass
+        for _ in range(25):
+            with self.wag_lock:
+                if not self.wag_busy:
+                    break
+            sleep(0.05)
+
+
+def voice_loop(stop_event, model_path, device, reactor):
+    proc = None
+    try:
+        from vosk import KaldiRecognizer, Model, SetLogLevel
+
+        SetLogLevel(-1)
+        print(f"Voskモデル読込中: {model_path}", flush=True)
+        model = Model(model_path)
+        rec = KaldiRecognizer(model, 16000)
+        print(f"マイク監視開始: {device} (16kHz mono)", flush=True)
+
+        cmd = [
+            "arecord",
+            "-D",
+            device,
+            "-f",
+            "S16_LE",
+            "-c",
+            "1",
+            "-r",
+            "16000",
+            "-t",
+            "raw",
+            "-q",
+        ]
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
+        )
+        was_muted = False
+        while not stop_event.is_set():
+            data = proc.stdout.read(4000)
+            if not data:
+                err = proc.stderr.read().decode(errors="ignore").strip()
+                print(f"マイク終了: {err}", flush=True)
+                break
+            if reactor.is_speaking():
+                was_muted = True
+                continue
+            if was_muted:
+                rec.Reset()
+                was_muted = False
+                continue
+            if rec.AcceptWaveform(data):
+                res = json.loads(rec.Result())
+                text = res.get("text", "").strip()
+                if text:
+                    reply = pick_reply(text)
+                    if reply is None:
+                        print(f"VOICE 無視=「{text}」", flush=True)
+                    else:
+                        reactor.voice_event(text, *reply)
+    except Exception as exc:
+        print(f"音声認識停止: {exc}", flush=True)
+    finally:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+
+
+def chunk_rms(pcm_bytes):
+    samples = array("h")
+    samples.frombytes(pcm_bytes)
+    if not samples:
+        return 0.0
+    return sqrt(sum(s * s for s in samples) / len(samples))
+
+
+def pcm_to_wav_bytes(pcm_bytes, sample_rate=16000):
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_bytes)
+    return buf.getvalue()
+
+
+def scribe_transcribe(wav_bytes, api_key, model_id="scribe_v3", session=None):
+    import requests
+
+    post = session.post if session is not None else requests.post
+    resp = post(
+        "https://api.elevenlabs.io/v1/speech-to-text",
+        headers={"xi-api-key": api_key},
+        data={
+            "model_id": model_id,
+            "language_code": "jpn",
+            "tag_audio_events": "false",
+        },
+        files={"file": ("speech.wav", wav_bytes, "audio/wav")},
+        timeout=15,
+    )
+    if resp.status_code != 200:
+        detail = resp.text[:200].replace("\n", " ")
+        raise RuntimeError(f"HTTP {resp.status_code}: {detail}")
+    return resp.json().get("text", "").strip()
+
+
+def read_exact(stream, n):
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = stream.read(n - len(buf))
+        if not chunk:
+            break
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def voice_loop_scribe(stop_event, device, reactor, api_key, model_id, min_rms, brain=None):
+    import requests
+
+    session = requests.Session()
+    proc = None
+    try:
+        chunk_bytes = 1600  # 16kHz * 2B * 0.05s = 50ms
+        pre_roll = deque(maxlen=8)  # 0.40s 先読みバッファ（語頭欠け防止）
+        ambient = deque(maxlen=40)
+        recording = []
+        in_speech = False
+        loud_hits = 0
+        silent_hits = 0
+        max_chunks = 160  # 最長 8.0s
+        print(
+            f"マイク監視開始 (ElevenLabs Scribe: {model_id}): {device} "
+            f"(min_rms={min_rms})",
+            flush=True,
+        )
+        cmd = [
+            "arecord",
+            "-D",
+            device,
+            "-f",
+            "S16_LE",
+            "-c",
+            "1",
+            "-r",
+            "16000",
+            "-t",
+            "raw",
+            "-q",
+        ]
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
+        )
+        while not stop_event.is_set():
+            data = read_exact(proc.stdout, chunk_bytes)
+            if len(data) < chunk_bytes:
+                err = proc.stderr.read().decode(errors="ignore").strip()
+                print(f"マイク終了: {err}", flush=True)
+                break
+            if reactor.is_speaking():
+                in_speech = False
+                recording.clear()
+                pre_roll.clear()
+                loud_hits = 0
+                silent_hits = 0
+                continue
+            rms = chunk_rms(data)
+            noise = (
+                sorted(ambient)[len(ambient) // 2] if len(ambient) >= 10 else 0.0
+            )
+            threshold = max(min_rms, noise * 2.8)
+            if not in_speech:
+                pre_roll.append(data)
+                if rms < threshold:
+                    ambient.append(rms)
+                    loud_hits = 0
+                else:
+                    loud_hits += 1
+                    if loud_hits >= 2:
+                        in_speech = True
+                        recording = list(pre_roll)
+                        silent_hits = 0
+                        loud_hits = 0
+                        print(
+                            f"VAD開始 rms={rms:.0f} thr={threshold:.0f}",
+                            flush=True,
+                        )
+            else:
+                recording.append(data)
+                if rms < threshold:
+                    silent_hits += 1
+                else:
+                    silent_hits = 0
+                if silent_hits >= 13 or len(recording) >= max_chunks:
+                    dur = len(recording) * 0.05
+                    pcm = b"".join(recording)
+                    in_speech = False
+                    recording = []
+                    pre_roll.clear()
+                    silent_hits = 0
+                    # 0.25s 未満のノイズやクリック音は送らない
+                    if dur < 0.25 + 0.35:
+                        print(f"VAD破棄 (短すぎ {dur:.2f}s)", flush=True)
+                        continue
+                    print(f"VAD確定 ({dur:.2f}s) -> Scribe送信中...", flush=True)
+                    try:
+                        t0 = monotonic()
+                        text = scribe_transcribe(
+                            pcm_to_wav_bytes(pcm),
+                            api_key,
+                            model_id=model_id,
+                            session=session,
+                        )
+                        dt = monotonic() - t0
+                        print(f"Scribe結果 ({dt:.2f}s): 「{text}」", flush=True)
+                        if text:
+                            if brain is not None:
+                                try:
+                                    t1 = monotonic()
+                                    reply = brain.reply(text)
+                                    print(
+                                        f"Gemini応答 ({monotonic()-t1:.2f}s)",
+                                        flush=True,
+                                    )
+                                except Exception as exc:
+                                    print(f"Geminiエラー -> ルール代用: {exc}", flush=True)
+                                    reply = pick_reply(text)
+                            else:
+                                reply = pick_reply(text)
+                            if reply is None:
+                                print(f"VOICE 無視=「{text}」", flush=True)
+                            else:
+                                reactor.voice_event(text, *reply)
+                    except Exception as exc:
+                        print(f"Scribeエラー: {exc}", flush=True)
+    except Exception as exc:
+        print(f"音声認識停止: {exc}", flush=True)
+    finally:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--seconds", type=int, default=86400)
+    p.add_argument("--window", type=float, default=0.65)
+    p.add_argument("--stt", choices=("vosk", "scribe"), default="vosk")
+    p.add_argument("--llm", choices=("rule", "gemini"), default="rule")
+    p.add_argument("--gemini-model", default="gemini-3.5-flash-lite,gemini-4-hydrogen")
+    p.add_argument("--tts", choices=("jtalk", "elevenlabs"), default="jtalk")
+    p.add_argument("--tts-model", default="eleven_flash_v2_5")
+    p.add_argument("--voice-id", default="JBFqnCBsd6RMkjVDRZzb")
+    p.add_argument("--scribe-model", default="scribe_v3")
+    p.add_argument("--vad-min-rms", type=float, default=450.0)
+    p.add_argument(
+        "--key-stdin",
+        action="store_true",
+        help="ElevenLabs APIキーを標準入力1行目からメモリにのみ読み込む",
+    )
+    p.add_argument(
+        "--keys-stdin",
+        action="store_true",
+        help="1行目=ElevenLabsキー, 2行目=Geminiキー を標準入力から読み込む",
+    )
+    p.add_argument("--model", default=DEFAULT_MODEL)
+    p.add_argument("--mic", default="plughw:CARD=Device,DEV=0")
+    p.add_argument("--no-wag", action="store_true")
+    p.add_argument("--no-say", action="store_true")
+    p.add_argument("--no-led", action="store_true")
+    args = p.parse_args()
+    force_ipv4_dns()
+
+    api_key = None
+    gemini_key = None
+    if args.keys_stdin:
+        api_key = sys.stdin.readline().strip()
+        gemini_key = sys.stdin.readline().strip()
+    elif args.key_stdin:
+        api_key = sys.stdin.readline().strip()
+    else:
+        api_key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+
+    if args.stt == "scribe" or args.tts == "elevenlabs":
+        if not api_key:
+            raise SystemExit(
+                "エラー: ELEVENLABS_API_KEY が空です（--key-stdin / --keys-stdin / 環境変数で渡してください）"
+            )
+        print("ElevenLabs APIキーをメモリに読み込みました（値は非表示）", flush=True)
+
+    brain = None
+    if args.llm == "gemini":
+        if not gemini_key:
+            raise SystemExit(
+                "エラー: GEMINI_API_KEY が空です（--keys-stdin または環境変数で渡してください）"
+            )
+        brain = GeminiBrain(gemini_key, model=args.gemini_model)
+        print(f"Gemini APIキーをメモリに読み込みました（model={args.gemini_model}、値は非表示）", flush=True)
+
+    stop_event = threading.Event()
+
+    def handle_signal(signum, _frame):
+        print(f"停止シグナル受信 ({signum})", flush=True)
+        stop_event.set()
+
+    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, handle_signal)
+
+    led = None
+    if not args.no_led:
+        led = LedController(stop_event)
+        led.start()
+
+    reactor = Reactor(
+        not args.no_wag,
+        not args.no_say,
+        led,
+        tts_mode=args.tts,
+        elevenlabs_key=api_key,
+        voice_id=args.voice_id,
+        tts_model=args.tts_model,
+    )
+    touch = DualTouch("D2", "D3")
+    if args.stt == "scribe":
+        voice_thread = threading.Thread(
+            target=voice_loop_scribe,
+            args=(
+                stop_event,
+                args.mic,
+                reactor,
+                api_key,
+                args.scribe_model,
+                args.vad_min_rms,
+                brain,
+            ),
+            daemon=True,
+        )
+    else:
+        voice_thread = threading.Thread(
+            target=voice_loop,
+            args=(stop_event, args.model, args.mic, reactor),
+            daemon=True,
+        )
+    voice_thread.start()
+
+    start = monotonic()
+    prev_l, prev_r = touch.touch_L.value(), touch.touch_R.value()
+    pending = None
+    cooldown_until = 0.0
+    counts = {k: 0 for k in ("L", "R", "LS", "RS")}
+    print(
+        f"コンパニオン開始 ({args.seconds}秒) raw=({prev_l},{prev_r})",
+        flush=True,
+    )
+
+    def emit(val, t, raw):
+        counts[val] += 1
+        print(f"[{t:6.2f}s] ★ {val}: {LABELS[val]} raw={raw}", flush=True)
+        reactor.touch_event(val)
+
+    try:
+        while not stop_event.is_set() and monotonic() - start < args.seconds:
+            now = monotonic()
+            t = now - start
+            cur_l, cur_r = touch.touch_L.value(), touch.touch_R.value()
+            raw = (cur_l, cur_r)
+            edge_l = prev_l == 1 and cur_l == 0
+            edge_r = prev_r == 1 and cur_r == 0
+
+            if now >= cooldown_until:
+                if pending is None:
+                    if edge_l and not edge_r:
+                        pending = ("L", now)
+                    elif edge_r and not edge_l:
+                        pending = ("R", now)
+                    elif edge_l and edge_r:
+                        emit("R", t, raw)
+                        cooldown_until = now + 0.35
+                else:
+                    first, t0 = pending
+                    if first == "R" and edge_l:
+                        emit("RS", t, raw)
+                        pending = None
+                        cooldown_until = now + 0.45
+                    elif first == "L" and edge_r:
+                        emit("LS", t, raw)
+                        pending = None
+                        cooldown_until = now + 0.45
+                    elif now - t0 >= args.window:
+                        emit(first, t, raw)
+                        pending = None
+                        cooldown_until = now + 0.25
+            else:
+                pending = None
+
+            prev_l, prev_r = cur_l, cur_r
+            sleep(0.02)
+    finally:
+        stop_event.set()
+        voice_thread.join(timeout=2.5)
+        reactor.cleanup()
+        touch.close()
+        if led is not None:
+            led.join()
+    print("終了 タッチ検出:", counts, flush=True)
+
+
+if __name__ == "__main__":
+    main()

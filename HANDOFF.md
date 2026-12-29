@@ -21,8 +21,8 @@ python3 -m experiments.replay
 | --- | --- | --- |
 | サーボ | [181点の角度指令と12系統のゼロ調整](experiments/01-servo.md)を公式の計算と比較 | 軸が実際に動いた角度、荷重によるずれ |
 | 直進 | [歩行6試行](experiments/02-walking.md)、[10周期の測定値](experiments/data/walk-10.csv)、[午後のトロット・10周期・電圧記録](experiments/05-trot-and-power.md)、[トロット初動作（0.50s）・ミニトロット（0.40s）](experiments/06-touch-led-and-trot.md)。外付けカメラ搭載で約50cmは目視の概算 | 移動距離のばらつき、左ドリフト量、`P8` 復旧後のトロット安定性 |
-| 姿勢 | [脚を1mmずつ指令して再測定](docs/lesson02.md)、[左後ろ脚の接地確認とヨガマットでの傾き復帰](experiments/05-trot-and-power.md)、[`P7`/`P8` 単体切り分け](experiments/06-touch-led-and-trot.md) | **`P8`（右前・下）不動作の原因特定**、硬い床とヨガマットの比較 |
-| タッチ・LED | [D2/D3・しっぽ・音声・RGBStrip 連動](experiments/06-touch-led-and-trot.md)（非ブロッキング化で全4種検出） | — |
+| 姿勢 | [脚を1mmずつ指令して再測定](docs/lesson02.md)、[左後ろ脚の接地確認とヨガマットでの傾き復帰](experiments/05-trot-and-power.md)、[`P7`/`P8` 入れ替えテスト](experiments/06-touch-led-and-trot.md) | **元の右前・下（膝）サーボ／配線の修理と `P7`/`P8` 配線戻し**、硬い床との比較 |
+| タッチ・LED・音声AI | [D2/D3・しっぽ・音声・RGBStrip連動](experiments/06-touch-led-and-trot.md)、[Scribe＋Gemini＋ElevenLabs TTS（DNS 5秒遅延解消で約2.1〜2.6s応答）](experiments/07-voice-ai.md) | 環境音に合わせた `--vad-min-rms` 調整、`gemini-helium` 再評価 |
 | 箱の回避 | [検知・停止・左右の測距](docs/lesson03.md)を実機で確認。左右の旋回指令は模擬テストを通過 | 実際の旋回角、横への移動量、箱との最小間隔、通過の成否 |
 | 撮影と音声 | [内蔵カメラの調査](experiments/camera-csi.md)、[外付けカメラ、マイク、発話、LED](experiments/04-peripherals.md) | 内蔵カメラの故障箇所。映像は自律歩行の入力に使っていない |
 
