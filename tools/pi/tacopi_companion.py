@@ -187,13 +187,243 @@ TACOPAI_SYSTEM_PROMPT = (
     "今は右前の下（P8）の脚が故障してお休み中なので歩けませんが、"
     "おしゃべり・頭をなでられること・胸のLED・しっぽを振ることが大好きです。"
     "相手の日本語に、親しみやすく短く1〜2文（目安40文字以内）で答えてください。"
+    "しりとりをする場合は、相手の言葉の最後の1文字（長音『ー』は1つ前、小文字『ゃゅょ』は大文字）から始まる、"
+    "『ん』で終わらず未使用の名詞を1つだけ出して、"
+    "自分の言葉の最後の文字を相手に渡してください（例：カバの『ば』から、ばら。次は『ら』だよ）。"
     "絵文字・顔文字・記号・カッコ書きは使わず、声で読み上げやすい自然な日本語にしてください。"
     '必ず JSON のみで {"reply":"返答","mood":"happy|ok|warn|listen","wag":trueまたはfalse} を返してください。'
 )
 
 
+SMALL_KANA_MAP = str.maketrans("ぁぃぅぇぉゃゅょゎっ", "あいうえおやゆよわつ")
+
+# すべて「ん」で終わらない、ひらがなのしりとり用名詞辞書（主要かな＋濁音・半濁音）。
+SHIRITORI_WORDS = [
+    "あり", "あめ", "あひる", "あさがお", "いぬ", "いちご", "いか", "いるか",
+    "おりがみ", "おにぎり", "おうむ", "えび", "えんぴつ",
+    "かめ", "かば", "かさ", "からす", "きつね", "きのこ", "きつつき", "くま", "くじら", "くり",
+    "けーき", "けむし", "こあら", "こま", "さる", "さくら", "さかな", "しお", "しか", "しまうま",
+    "すいか", "すずめ", "すし", "せみ", "せなか", "そら", "そば", "たい", "たぬき", "たまご",
+    "ちーず", "ちず", "ちょうちょ", "つくし", "つみき", "つる", "てぶくろ", "てんとうむし",
+    "とまと", "とら", "とんぼ", "なす", "なべ", "なまず", "にじ", "にわとり", "ぬいぐるみ", "ぬま",
+    "ねこ", "ねぎ", "ねずみ", "のり", "のーと", "はと", "はな", "はちみつ", "ひつじ", "ひまわり",
+    "ふくろう", "ふね", "ふうせん", "へび", "ほし", "ほたる",
+    "まくら", "まめ", "まつぼっくり", "みず", "みつばち", "みみ", "むし", "むらさき",
+    "めだか", "めろん", "もも", "もぐら", "やま", "やきいも", "やぎ", "ゆき", "ゆび", "ゆり",
+    "よる", "よっと", "らっぱ", "らくだ", "りす", "りんご", "るびー", "れもん", "れんげ",
+    "ろーそく", "ろぼっと", "わかめ", "わに", "わらび",
+    "うさぎ", "うみ", "うし", "がらす", "がま", "ぎたー", "ぐみ", "ぐるま", "げた", "ごりら", "ごま",
+    "ざる", "ざりがに", "じしゃく", "ずわいがに", "ずんだもち", "ぜりー", "ぞう", "ぞうり",
+    "だるま", "だんごむし", "づら", "でんしゃ", "でんわ", "どらやき", "どーなつ",
+    "ばら", "ばなな", "ばす", "びわ", "びーだま", "ぶどう", "ぶた", "べっど", "ぼうし", "ぼーる",
+    "ぱんだ", "ぱせり", "ぴあの", "ぴかちゅう", "ぷりん", "ぺんぎん", "ぽすと", "ぽてと",
+]
+# 漢字や「ん」終わりが混入しないよう起動時に厳密フィルタ（ひらがな＋長音のみ）
+SHIRITORI_WORDS = [
+    w for w in SHIRITORI_WORDS
+    if w[-1] != "ん" and all(("ぁ" <= ch <= "ゖ") or ch == "ー" for ch in w)
+]
+
+
+def to_hiragana(text):
+    out = []
+    for ch in text:
+        code = ord(ch)
+        if 0x30A1 <= code <= 0x30F6:
+            out.append(chr(code - 0x60))
+        elif ("ぁ" <= ch <= "ゖ") or ch == "ー":
+            out.append(ch)
+    return "".join(out)
+
+
+def shiritori_head(word):
+    h = to_hiragana(word)
+    return h[0].translate(SMALL_KANA_MAP) if h else ""
+
+
+def shiritori_tail(word):
+    h = to_hiragana(word).rstrip("ー")
+    return h[-1].translate(SMALL_KANA_MAP) if h else ""
+
+
+LOCAL_READINGS = {
+    "薪": ["まき", "たきぎ"],
+    "子犬": ["こいぬ"],
+    "小犬": ["こいぬ"],
+    "犬": ["いぬ"],
+    "猫": ["ねこ"],
+    "表": ["おもて", "ひょう"],
+    "角": ["つの", "かど", "かく"],
+    "金": ["かね", "きん"],
+    "風": ["かぜ", "ふう"],
+    "月": ["つき", "げつ"],
+    "星": ["ほし"],
+    "海": ["うみ"],
+    "空": ["そら", "くう"],
+    "山": ["やま"],
+    "川": ["かわ"],
+    "雨": ["あめ"],
+    "飴": ["あめ"],
+    "林檎": ["りんご"],
+    "熊": ["くま"],
+    "蜘蛛": ["くも"],
+    "雲": ["くも"],
+    "猿": ["さる"],
+    "鶴": ["つる"],
+    "亀": ["かめ"],
+    "梨": ["なし"],
+    "蜜柑": ["みかん"],
+    "苺": ["いちご"],
+    "西瓜": ["すいか"],
+    "馬": ["うま"],
+    "鹿": ["しか"],
+    "烏": ["からす"],
+    "狐": ["きつね"],
+    "狸": ["たぬき"],
+}
+
+
+class ShiritoriGame:
+    """Python側でルールを100%厳密に判定するしりとりエンジン。"""
+
+    def __init__(self, brain=None):
+        self.brain = brain
+        self.active = False
+        self.used = set()
+        self.expected = None
+
+    def start(self):
+        self.active = True
+        self.used = {"しりとり"}
+        word = random.choice(["いぬ", "りんご", "すいか", "ねこ", "くま", "とまと"])
+        self.used.add(word)
+        self.expected = shiritori_tail(word)
+        return (
+            f"しりとりだね、まかせて。ぼくからいくよ、{word}。次は、{self.expected}、だよ。",
+            "VOICE_HAPPY",
+            True,
+        )
+
+    def stop(self):
+        self.active = False
+        self.expected = None
+        return "しりとり、たのしかったね。またあそぼうね。", "VOICE_OK", True
+
+    def _to_kana_with_llm(self, text):
+        cleaned = "".join(text.split()).strip("。、！？!?.,…・「」『』 ")
+        if not cleaned:
+            return ""
+        kana = to_hiragana(cleaned)
+        # すでにひらがな/カタカナのみなら API を叩かず 0.00s！
+        if all(
+            ("ぁ" <= ch <= "ゖ") or ("ァ" <= ch <= "ヶ") or ch == "ー"
+            for ch in cleaned
+        ):
+            return kana
+        # 既知の同字異訓・定番名詞は 0.00s で即変換（expected に合う読みを優先）
+        if cleaned in LOCAL_READINGS:
+            opts = LOCAL_READINGS[cleaned]
+            if self.expected:
+                for o in opts:
+                    if shiritori_head(o) == self.expected:
+                        return o
+            return opts[0]
+        if self.brain is not None:
+            try:
+                ans = self.brain.reading(cleaned, expected=self.expected)
+                print(
+                    f"SHIRITORI 読み変換: {cleaned} (expected={self.expected}) -> {ans}",
+                    flush=True,
+                )
+                if isinstance(ans, list):
+                    cands = [to_hiragana(x) for x in ans if to_hiragana(x)]
+                    if self.expected:
+                        for c in cands:
+                            if shiritori_head(c) == self.expected:
+                                return c
+                    if cands:
+                        return cands[0]
+                else:
+                    k = to_hiragana(str(ans))
+                    if k:
+                        return k
+            except Exception as exc:
+                print(f"読み変換失敗: {exc}", flush=True)
+        return kana
+
+    def _pick_word(self, start_kana):
+        candidates = [
+            w for w in SHIRITORI_WORDS
+            if shiritori_head(w) == start_kana and w not in self.used
+        ]
+        if candidates:
+            return random.choice(candidates)
+        return None
+
+    def handle(self, text):
+        clean = "".join(text.split()).strip("。、！？!?.,…・「」『』 ")
+        if any(k in clean for k in ("おわり", "終わり", "やめよう", "やめる", "ストップ", "もういい")):
+            return self.stop()
+        if any(k in clean for k in ("なんて言った", "なんていった", "もう一回", "もういっかい", "次なに", "つぎなに")):
+            if self.expected:
+                return f"次は、{self.expected}、から始まる言葉だよ。", "VOICE_LISTEN", False
+        if clean in ("うん", "はい", "わかった", "おっけー", "OK"):
+            if self.expected:
+                return f"次は、{self.expected}、からだよ。どうぞ。", "VOICE_LISTEN", False
+
+        word = self._to_kana_with_llm(clean)
+        if not word:
+            return None
+
+        head = shiritori_head(word)
+        tail = shiritori_tail(word)
+        if self.expected and head != self.expected:
+            return (
+                f"{word}は、{head}、から始まるよ。今は、{self.expected}、だよ。",
+                "VOICE_WARN",
+                False,
+            )
+        if word in self.used:
+            return (
+                f"{word}はもう出たよ。べつの、{self.expected}、でいくね。",
+                "VOICE_WARN",
+                False,
+            )
+        if tail == "ん":
+            self.active = False
+            self.expected = None
+            return (
+                f"あーっ、{word}、は最後にんがついちゃった。ぼくのかちだよ。またやろうね。",
+                "VOICE_HAPPY",
+                True,
+            )
+
+        self.used.add(word)
+        bot_word = self._pick_word(tail)
+        if not bot_word:
+            self.active = False
+            self.expected = None
+            return (
+                f"{tail}、から始まる言葉が思いつかなかったよ。ぼくのまけだ。すごいね。",
+                "VOICE_WARN",
+                True,
+            )
+        self.used.add(bot_word)
+        self.expected = shiritori_tail(bot_word)
+        return (
+            f"{word}、の、{tail}、だね。ぼくは、{bot_word}。次は、{self.expected}、だよ。",
+            "VOICE_HAPPY",
+            True,
+        )
+
+
 class GeminiBrain:
-    def __init__(self, api_key, model="gemini-3.5-flash-lite,gemini-4-hydrogen", max_turns=6):
+    def __init__(
+        self,
+        api_key,
+        model="gemini-4-hydrogen,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-helium",
+        max_turns=12,
+    ):
         import requests
 
         self.api_key = api_key
@@ -202,6 +432,59 @@ class GeminiBrain:
         self.history = deque(maxlen=max_turns * 2)
         self.lock = threading.Lock()
         self.session = requests.Session()
+
+    def reading(self, text, expected=None):
+        """漢字などの単語の読み候補をひらがなリストで返す（しりとり用）。"""
+        prompt = (
+            f"「{text}」の日本語の読み（ひらがな）を最大3つまでJSON配列のみで返して。"
+            f'例: 薪 → {{"readings":["まき","たきぎ"]}} / 子犬 → {{"readings":["こいぬ"]}}'
+        )
+        for model_name in ("gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.1-flash-lite"):
+            gen_cfg = {
+                "responseMimeType": "application/json",
+                "maxOutputTokens": 120,
+                "temperature": 0.0,
+            }
+            tc = self._thinking_config(model_name)
+            if tc is not None:
+                gen_cfg["thinkingConfig"] = tc
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model_name}:generateContent"
+            )
+            try:
+                resp = self.session.post(
+                    url,
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": self.api_key,
+                    },
+                    json={
+                        "contents": [
+                            {
+                                "role": "user",
+                                "parts": [{"text": prompt}],
+                            }
+                        ],
+                        "generationConfig": gen_cfg,
+                    },
+                    timeout=5,
+                )
+                if resp.status_code == 200:
+                    parts = (
+                        resp.json()
+                        .get("candidates", [{}])[0]
+                        .get("content", {})
+                        .get("parts", [])
+                    )
+                    raw = "".join(p.get("text", "") for p in parts).strip()
+                    data = json.loads(raw)
+                    readings = data.get("readings", [])
+                    if isinstance(readings, list) and readings:
+                        return [str(x) for x in readings]
+            except Exception:
+                continue
+        return []
 
     def _thinking_config(self, model_name):
         if "helium" in model_name or "flash-lite" in model_name:
@@ -242,7 +525,7 @@ class GeminiBrain:
                         "x-goog-api-key": self.api_key,
                     },
                     json=payload,
-                    timeout=10,
+                    timeout=6,
                 )
                 if resp.status_code != 200:
                     detail = resp.text[:200].replace("\n", " ")
@@ -649,6 +932,7 @@ def voice_loop_scribe(stop_event, device, reactor, api_key, model_id, min_rms, b
     import requests
 
     session = requests.Session()
+    shiritori = ShiritoriGame(brain=brain)
     proc = None
     try:
         chunk_bytes = 1600  # 16kHz * 2B * 0.05s = 50ms
@@ -744,7 +1028,19 @@ def voice_loop_scribe(stop_event, device, reactor, api_key, model_id, min_rms, b
                         dt = monotonic() - t0
                         print(f"Scribe結果 ({dt:.2f}s): 「{text}」", flush=True)
                         if text:
-                            if brain is not None:
+                            if shiritori.active:
+                                reply = shiritori.handle(text)
+                                print(
+                                    f"SHIRITORI 進行中 expected={shiritori.expected} used={len(shiritori.used)}",
+                                    flush=True,
+                                )
+                            elif "しりとり" in "".join(text.split()) or "尻取り" in text:
+                                reply = shiritori.start()
+                                print(
+                                    f"SHIRITORI 開始 expected={shiritori.expected}",
+                                    flush=True,
+                                )
+                            elif brain is not None:
                                 try:
                                     t1 = monotonic()
                                     reply = brain.reply(text)
@@ -780,7 +1076,10 @@ def main():
     p.add_argument("--window", type=float, default=0.65)
     p.add_argument("--stt", choices=("vosk", "scribe"), default="vosk")
     p.add_argument("--llm", choices=("rule", "gemini"), default="rule")
-    p.add_argument("--gemini-model", default="gemini-3.5-flash-lite,gemini-4-hydrogen")
+    p.add_argument(
+        "--gemini-model",
+        default="gemini-4-hydrogen,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-helium",
+    )
     p.add_argument("--tts", choices=("jtalk", "elevenlabs"), default="jtalk")
     p.add_argument("--tts-model", default="eleven_flash_v2_5")
     p.add_argument("--voice-id", default="JBFqnCBsd6RMkjVDRZzb")
