@@ -62,8 +62,9 @@ TRICK_ACTIONS = (
     "scratch", "twist", "lick_hand", "feet_shake", "doze_off", "sploot",
     "attack", "howling", "surprise",
 )
-HEAD_ACTIONS = ("nod", "shake_head", "think", "fluster", "alert")
+HEAD_ACTIONS = ("nod", "shake_head", "think", "fluster", "alert", "head_up", "head_down", "head_center")
 HEAD_PINS = (4, 6, 5)  # yaw, roll, pitch
+HEAD_PITCH_OFFSET = 45.0  # pidog.py と同じく P5 の基準は +45° (範囲 0..+75°)
 
 
 def read_head_offsets():
@@ -82,10 +83,11 @@ def read_head_offsets():
 
 
 def clamp_head(yaw, roll, pitch, offsets):
+    p = max(-45.0, min(30.0, pitch)) + HEAD_PITCH_OFFSET + offsets[2]
     return [
         max(-75.0, min(75.0, yaw + offsets[0])),
-        max(-75.0, min(75.0, roll + offsets[1])),
-        max(-75.0, min(75.0, pitch + offsets[2])),
+        max(-70.0, min(70.0, roll + offsets[1])),
+        max(0.0, min(75.0, p)),
     ]
 
 
@@ -353,7 +355,19 @@ def main():
                 sleep(0.75)
                 cur_h = h_move(cur_h, [-28.0, 0.0, 6.0], 26, 0.020)
                 sleep(0.75)
-            h_move(cur_h, [0.0, 0.0, 0.0], 18, 0.022)
+                h_move(cur_h, [0.0, 0.0, 0.0], 18, 0.022)
+            elif args.action == "head_up":
+                cur_h = h_move(cur_h, [0.0, 0.0, 20.0], 22, 0.022)
+                sleep(0.25)
+            elif args.action == "head_down":
+                cur_h = h_move(cur_h, [0.0, 0.0, -35.0], 22, 0.022)
+                sleep(0.25)
+            elif args.action == "head_center":
+                cur_h = h_move(cur_h, [0.0, 0.0, 0.0], 22, 0.022)
+                sleep(0.25)
+            if args.action not in ("alert", "head_up", "head_down", "head_center"):
+                h_move(cur_h, [0.0, 0.0, 0.0], 18, 0.022)
+                sleep(0.15)
             th1, _ = read_throttled()
             print(
                 f"RESULT=completed action={args.action} min_V={min_v:.2f}V head_off={offsets} {th1}",

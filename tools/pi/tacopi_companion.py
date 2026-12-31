@@ -10,10 +10,11 @@ from collections import deque
 import fcntl
 import io
 import json
-from math import sqrt
+from math import cos, pi, sqrt
 import os
 from pathlib import Path
 import random
+import re
 import signal
 import socket
 import subprocess
@@ -194,7 +195,7 @@ TACOPAI_SYSTEM_PROMPT = (
     "おて=paw、おかわり=okawari、ハイタッチ=high_five、ちんちん/ちょうだい=beg、伸び=stretch、腕立て=push_up、"
     "かきかき=scratch、ダンス/腰振り=twist、なめなめ=lick_hand、足ぶるぶる=feet_shake、うとうと/居眠り=doze_off、"
     "ごろん/びろーん=sploot、威嚇/構え=attack、遠吠え=howling、びっくり=surprise、きょろきょろ/警戒=alert、"
-    "うなずく=nod、首振り/いやいや=shake_head、首かしげる=think、あわあわ=fluster、しっぽ=wag、指示なし=none。"
+    "うなずく=nod、首振り/いやいや=shake_head、首かしげる=think、あわあわ=fluster、頭上げる/上向く=head_up、頭下げる/下向く=head_down、正面戻す=head_center、しっぽ=wag、指示なし=none。"
     "「いいこ」「えらい」「かわいい」「すごい」「よしよし」などの褒め言葉は必ず wag を true にして喜んでください。"
     "画像が添付されているときは、実際に写っているものを素直かつ親しみやすい可愛い関西弁で1〜2文（目安50文字以内）で説明してください。画像があるときは action は必ず none にしてください。"
     "褒め言葉や感想・雑談だけ（「早くしてね」「急いで」なども含む）なら action は none か wag にして、勝手に forward など移動してはいけません。"
@@ -206,7 +207,7 @@ VALID_ACTIONS = (
     "none", "forward", "back", "left", "right", "stop", "stand", "sit", "lie",
     "paw", "okawari", "high_five", "beg", "stretch", "push_up", "scratch", "twist", "lick_hand",
     "feet_shake", "doze_off", "sploot", "attack", "howling", "surprise",
-    "nod", "shake_head", "think", "fluster", "alert",
+    "nod", "shake_head", "think", "fluster", "alert", "head_up", "head_down", "head_center",
     "wag", "praise",
 )
 
@@ -239,9 +240,48 @@ COMMAND_REPLIES = {
     "think": ("うーん、なんやろなぁ。", "VOICE_LISTEN", False),
     "fluster": ("あわあわ、どないしよう。", "VOICE_WARN", False),
     "alert": ("きょろきょろ、周り見張るで。", "VOICE_OK", False),
+    "head_up": ("頭あげるでー。", "VOICE_OK", False),
+    "head_down": ("ちょっと下見るで。", "VOICE_OK", False),
+    "head_center": ("正面に戻すで。", "VOICE_OK", False),
     "wag": ("しっぽ、ふりふりやで。", "VOICE_HAPPY", True),
     "praise": ("えへへ、嬉しいわぁ。しっぽ止まらへん。", "VOICE_HAPPY", True),
 }
+
+
+def read_head_yaw_offset():
+    conf = Path.home() / ".config" / "pidog" / "pidog.conf"
+    if conf.exists():
+        for line in conf.read_text(errors="ignore").splitlines():
+            if line.strip().startswith("head_servo_offset_list"):
+                try:
+                    vals = json.loads(line.split("=", 1)[1].strip())
+                    if isinstance(vals, list) and len(vals) == 3:
+                        return float(vals[0])
+                except Exception:
+                    pass
+    return 0.0
+
+
+def extract_find_target(text):
+    """「〇〇見つけて」「〇〇探して」「〇〇どこ？」から探索対象を取り出す。"""
+    clean = normalize_text(text)
+    if not clean:
+        return None
+    m = re.search(
+        r"(.{1,16}?)(?:を|って|は)?(?:見つけて|みつけて|探して|さがして|見つけろ|みつけろ)(?:きて|みて|くれ|ほしい|な|や|で|よ|ください)?$",
+        clean,
+    )
+    if not m:
+        m = re.search(r"(.{1,16}?)(?:って|は)?(?:どこにある|どこや|どこかな|どこ？|どこ\?|どこだ|どこ$)", clean)
+    if not m:
+        return None
+    target = re.sub(r"(?:を|は|が|って|[、。 ])+$", "", m.group(1)).strip()
+    for prefix in ("たこぱい", "ちょっと", "ねえ", "おーい", "いま", "今", "ここ", "そこ", "あそこ"):
+        if target.startswith(prefix) and len(target) > len(prefix):
+            target = re.sub(r"^(?:の|を|は|が|[、。 ])+", "", target[len(prefix):]).strip()
+    if not target or target in ("何", "なに", "それ", "あれ", "これ", "自分", "ぼく", "僕"):
+        return None
+    return target
 
 
 def wants_vision(text):
@@ -322,6 +362,12 @@ def parse_voice_command(text):
         return "scratch"
     if any(k in clean for k in ("ダンス", "踊って", "おどって", "腰振り", "こしふり", "ツイスト")):
         return "twist"
+    if any(k in clean for k in ("頭上げ", "あたまあげ", "顔上げ", "かおあげ", "首上げ", "くびあげ", "上向いて", "うえむいて", "上見て", "うえみて", "こっち見て", "こっちみて")):
+        return "head_up"
+    if any(k in clean for k in ("頭下げ", "あたまさげ", "顔下げ", "かおさげ", "首下げ", "くびさげ", "下向いて", "したむいて", "下見て", "したみて")):
+        return "head_down"
+    if any(k in clean for k in ("頭戻し", "あたまもどし", "首戻し", "くびもどし", "正面見て", "しょうめんみて", "まっすぐ見て", "真っ直ぐ見て")):
+        return "head_center"
     if any(k in clean for k in ("遠吠え", "とおぼえ", "アオーン", "あおーん", "ワオーン", "わおーん")):
         return "howling"
     if any(k in clean for k in ("うとうと", "居眠り", "いねむり", "おねんね", "ねむそう", "眠そう")):
@@ -424,7 +470,7 @@ class MotionController:
             "forward", "back", "left", "right", "stand", "sit", "lie",
             "paw", "okawari", "high_five", "beg", "stretch", "push_up", "scratch", "twist", "lick_hand",
             "feet_shake", "doze_off", "sploot", "attack", "howling", "surprise",
-            "nod", "shake_head", "think", "fluster", "alert",
+            "nod", "shake_head", "think", "fluster", "alert", "head_up", "head_down", "head_center",
         ):
             return False
         with self.lock:
@@ -774,6 +820,9 @@ JEV_ACTION_CRITERIA = {
     "think": "首をかしげる・考える",
     "fluster": "あわあわ・焦る",
     "alert": "きょろきょろ・警戒・見張る",
+    "head_up": "頭を上げる・顔を上げる・上を向く",
+    "head_down": "頭を下げる・下を向く",
+    "head_center": "頭を正面に戻す・まっすぐ見る",
     "wag": "しっぽを振る",
 }
 
@@ -920,6 +969,83 @@ class GeminiBrain:
         if "hydrogen" in model_name:
             return {"thinkingLevel": "low"}
         return None
+
+    def find_in_views(self, target, views):
+        """3方向(left/center/right)のJPEGをまとめて1回でGemini Visionへ送り、見つかった方向を返す。"""
+        user_parts = [
+            {
+                "text": (
+                    f"今から犬型ロボットのカメラで『左』『正面』『右』の3方向を撮った写真を順番に見せます。"
+                    f"『{target}』が写っているか比較して、一番よく写っている方向を選んでください。"
+                    f"必ずJSONのみで "
+                    f'{{"found":trueまたはfalse,"direction":"left|center|right|none","reply":"可愛い関西弁で1〜2文（50文字以内）","mood":"happy|ok|warn"}} '
+                    f"を返してください。"
+                )
+            }
+        ]
+        labels = {"left": "左のカメラ画像:", "center": "正面のカメラ画像:", "right": "右のカメラ画像:"}
+        for direction, img_bytes in views:
+            user_parts.append({"text": labels[direction]})
+            user_parts.append(
+                {
+                    "inlineData": {
+                        "mimeType": "image/jpeg",
+                        "data": base64.b64encode(img_bytes).decode("ascii"),
+                    }
+                }
+            )
+        last_exc = None
+        for model_name in self.models:
+            gen_cfg = {
+                "responseMimeType": "application/json",
+                "temperature": 0.4,
+                "maxOutputTokens": 400,
+            }
+            tc = self._thinking_config(model_name)
+            if tc is not None:
+                gen_cfg["thinkingConfig"] = tc
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model_name}:generateContent"
+            )
+            try:
+                resp = self.session.post(
+                    url,
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": self.api_key,
+                    },
+                    json={
+                        "systemInstruction": {"parts": [{"text": TACOPAI_SYSTEM_PROMPT}]},
+                        "contents": [{"role": "user", "parts": user_parts}],
+                        "generationConfig": gen_cfg,
+                    },
+                    timeout=14,
+                )
+                if resp.status_code != 200:
+                    raise RuntimeError(f"{model_name} HTTP {resp.status_code}: {resp.text[:160]}")
+                parts = (
+                    resp.json()
+                    .get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [])
+                )
+                parsed = json.loads("".join(p.get("text", "") for p in parts).strip())
+                found = bool(parsed.get("found", False))
+                direction = str(parsed.get("direction", "none")).strip().lower()
+                if direction not in ("left", "center", "right"):
+                    direction = "none"
+                    found = False
+                reply_text = str(parsed.get("reply", "")).strip() or (
+                    f"{direction}に{target}見つけたで！" if found else f"{target}、見当たらへんかったわぁ。"
+                )
+                mood = str(parsed.get("mood", "happy" if found else "warn")).strip().lower()
+                print(f"FIND Gemini使用モデル: {model_name} found={found} dir={direction}", flush=True)
+                return found, direction, reply_text, MOOD_TO_LED.get(mood, "VOICE_OK")
+            except Exception as exc:
+                last_exc = exc
+                print(f"FIND 試行失敗 ({exc})", flush=True)
+        raise last_exc or RuntimeError("find_in_views failed")
 
     def reply_deep(self, user_text):
         return self.reply(
@@ -1193,6 +1319,9 @@ class Reactor:
         self.tts_busy = False
         self.mute_until = 0.0
         self.last_touch_react = 0.0
+        self.last_activity = monotonic()
+        self.find_busy = False
+        self.voice_busy = False
 
     def is_speaking(self):
         with self.say_lock:
@@ -1290,6 +1419,7 @@ class Reactor:
                 ).start()
 
     def touch_event(self, val):
+        self.last_activity = monotonic()
         if self.led is not None:
             self.led.set_event(val)
         now = monotonic()
@@ -1307,6 +1437,7 @@ class Reactor:
         self.wag(big=val in ("RS", "LS"))
 
     def voice_event(self, heard, reply, led_key, big_wag):
+        self.last_activity = monotonic()
         if self.led is not None:
             self.led.set_event(led_key)
         started = self.say(reply)
@@ -1449,6 +1580,130 @@ def read_exact(stream, n):
     return bytes(buf)
 
 
+def read_current_posture_mode():
+    state = ROOT / ".posture.json"
+    if not state.exists():
+        return "unknown"
+    try:
+        saved = json.loads(state.read_text())
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        if saved.get("boot") != boot:
+            return "unknown"
+        return str(saved.get("mode", "unknown"))
+    except Exception:
+        return "unknown"
+
+
+def run_find_scan(target, user_text, brain, reactor, motion, stop_event):
+    """左(+30°)・正面(0°)・右(-30°)を撮影し、Gemini Visionで一括探索する。"""
+    lock_path = ROOT / ".posture.lock"
+    angles_map = {"left": 30.0, "center": 0.0, "right": -30.0}
+    yaw_off = read_head_yaw_offset()
+    head = None
+    cur_yaw = 0.0
+
+    def move_yaw(target_yaw, n=14, dt=0.020):
+        nonlocal cur_yaw
+        a = cur_yaw + yaw_off
+        b = target_yaw + yaw_off
+        for j in range(1, n + 1):
+            if stop_event.is_set():
+                return
+            t0 = monotonic()
+            f = (1 - cos(pi * j / n)) / 2
+            head.angle(max(-75.0, min(75.0, a + f * (b - a))))
+            sleep(max(0.0, dt - (monotonic() - t0)))
+        cur_yaw = target_yaw
+
+    try:
+        with lock_path.open("a") as lock_f:
+            try:
+                fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                reactor.voice_event(user_text, "今ちょうど動いてるから、ちょっと待ってな。", "VOICE_WARN", False)
+                return
+            from robot_hat import Servo
+
+            head = Servo(4)
+            views = []
+            t_scan = monotonic()
+            for direction in ("left", "center", "right"):
+                if stop_event.is_set():
+                    return
+                move_yaw(angles_map[direction])
+                sleep(0.20)
+                img = capture_csi_jpeg_bytes()
+                views.append((direction, img))
+                print(f"FIND 撮影 {direction}: {len(img)}B", flush=True)
+            move_yaw(0.0)
+            print(f"FIND 3方向撮影完了 ({monotonic()-t_scan:.2f}s)", flush=True)
+
+            t_llm = monotonic()
+            found, direction, reply_text, led_key = brain.find_in_views(target, views)
+            print(f"FIND 判定完了 ({monotonic()-t_llm:.2f}s) found={found} dir={direction}", flush=True)
+
+            wait_until = monotonic() + 5.0
+            while reactor.is_speaking() and monotonic() < wait_until and not stop_event.is_set():
+                sleep(0.1)
+            if stop_event.is_set():
+                return
+            if found and direction in angles_map:
+                move_yaw(angles_map[direction], n=16, dt=0.020)
+                reactor.voice_event(user_text, reply_text, "VOICE_HAPPY", True)
+                sleep(2.4)
+                move_yaw(0.0, n=16, dt=0.020)
+            else:
+                for _ in range(2):
+                    move_yaw(-20.0, n=10, dt=0.018)
+                    move_yaw(20.0, n=12, dt=0.018)
+                move_yaw(0.0, n=12, dt=0.020)
+                reactor.voice_event(user_text, reply_text, "VOICE_WARN", False)
+    except Exception as exc:
+        print(f"FIND エラー: {exc}", flush=True)
+        if head is not None:
+            try:
+                head.angle(yaw_off)
+            except Exception:
+                pass
+        if not stop_event.is_set():
+            reactor.voice_event(user_text, "うまく探せへんかったわぁ。もう一回言ってな。", "VOICE_WARN", False)
+    finally:
+        reactor.find_busy = False
+        reactor.last_activity = monotonic()
+
+
+def idle_loop(stop_event, reactor, motion, idle_min=22.0, idle_max=45.0):
+    """静かなときにたまに自動で きょろきょろ・首かしげ・しっぽ・うとうと する。"""
+    next_wait = random.uniform(idle_min, idle_max)
+    print(f"アイドル挙動ON (間隔 {idle_min:.0f}〜{idle_max:.0f}s)", flush=True)
+    while not stop_event.is_set():
+        sleep(1.0)
+        if stop_event.is_set():
+            break
+        quiet = monotonic() - reactor.last_activity
+        if quiet < next_wait:
+            continue
+        if reactor.is_speaking() or reactor.voice_busy or reactor.find_busy or motion.is_busy():
+            continue
+        mode = read_current_posture_mode()
+        if mode == "lying":
+            choices = ("wag", "alert", "think", "doze_off")
+            weights = (35, 25, 20, 20)
+        else:
+            choices = ("wag", "alert", "think", "nod")
+            weights = (40, 25, 25, 10)
+        act = random.choices(choices, weights=weights, k=1)[0]
+        print(f"IDLE 実行: {act} (quiet={quiet:.1f}s mode={mode})", flush=True)
+        if act == "wag":
+            if reactor.led is not None:
+                reactor.led.set_event("VOICE_OK")
+            reactor.wag(big=False)
+        elif motion.enabled:
+            motion.trigger(act)
+        reactor.last_activity = monotonic()
+        next_wait = random.uniform(idle_min, idle_max)
+
+
 def voice_loop_scribe(
     stop_event, device, reactor, api_key, model_id, min_rms, brain=None, motion=None, enable_vision=False, jev=None
 ):
@@ -1571,6 +1826,8 @@ def voice_loop_scribe(
                         print(f"VAD破棄 (短すぎ {dur:.2f}s)", flush=True)
                         continue
                     print(f"VAD確定 ({dur:.2f}s) -> Scribe送信中...", flush=True)
+                    reactor.voice_busy = True
+                    reactor.last_activity = monotonic()
                     try:
                         t0 = monotonic()
                         text = scribe_transcribe(
@@ -1639,6 +1896,19 @@ def voice_loop_scribe(
                                     flush=True,
                                 )
                             elif brain is not None:
+                                find_tgt = extract_find_target(text) if enable_vision else None
+                                if find_tgt is not None:
+                                    if reactor.find_busy or (motion and motion.is_busy()):
+                                        reactor.voice_event(text, "今探してるとこやで、ちょっと待ってな。", "VOICE_LISTEN", False)
+                                        continue
+                                    reactor.find_busy = True
+                                    reactor.voice_event(text, f"{find_tgt}、探してみるでー。", "VOICE_LISTEN", False)
+                                    threading.Thread(
+                                        target=run_find_scan,
+                                        args=(find_tgt, text, brain, reactor, motion, stop_event),
+                                        daemon=True,
+                                    ).start()
+                                    continue
                                 jev_route = "fast_chat"
                                 jev_vis = False
                                 if jev is not None:
@@ -1746,6 +2016,8 @@ def voice_loop_scribe(
                                     motion.trigger(action)
                     except Exception as exc:
                         print(f"Scribeエラー: {exc}", flush=True)
+                    finally:
+                        reactor.voice_busy = False
     except Exception as exc:
         print(f"音声認識停止: {exc}", flush=True)
     finally:
@@ -1794,6 +2066,9 @@ def main():
     p.add_argument("--no-led", action="store_true")
     p.add_argument("--enable-walk", action="store_true", help="音声コマンドによる歩行・姿勢動作を有効化")
     p.add_argument("--enable-vision", action="store_true", help="CSIカメラ画像認識(Gemini Vision)を有効化")
+    p.add_argument("--enable-idle", action="store_true", help="静かなときの自律アイドル挙動を有効化")
+    p.add_argument("--idle-min", type=float, default=22.0)
+    p.add_argument("--idle-max", type=float, default=45.0)
     p.add_argument("--right-scale", type=float, default=0.915)
     p.add_argument("--walk-deg", type=float, default=6.0)
     p.add_argument("--walk-dt", type=float, default=0.020)
@@ -1906,6 +2181,12 @@ def main():
             daemon=True,
         )
     voice_thread.start()
+    if args.enable_idle:
+        threading.Thread(
+            target=idle_loop,
+            args=(stop_event, reactor, motion, args.idle_min, args.idle_max),
+            daemon=True,
+        ).start()
 
     start = monotonic()
     prev_l, prev_r = touch.touch_L.value(), touch.touch_R.value()

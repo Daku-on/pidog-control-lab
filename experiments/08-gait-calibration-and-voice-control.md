@@ -152,4 +152,16 @@ SunFounder 公式 `preset_actions.py` / `actions_dictionary.py` をベースに�
 
 ※ 実機での「伏せ → お手」再試行は次回確認予定です。
 ※ 実機で `get_battery_voltage()` が一瞬 `0.00V` を返す現象があったため、`tacopi_action.py` では `v > 1.0` のみ `min_V` に反映するように修正済みです（低電圧判定は3回中央値で継続）。
+
+## 13. 自律アイドル挙動・3方向「〇〇見つけて」・首ピッチ基準 `+45°` 修正
+
+[tacopi_companion.py](../tools/pi/tacopi_companion.py) と [tacopi_action.py](../tools/pi/tacopi_action.py) に、待ち時間を可愛くする自律挙動・視覚探索モード・首上下の直接コマンドと公式ピッチ基準の修正を追加しました。
+
+- **自律アイドル挙動（`--enable-idle`）**: 無操作 `22〜45s` ごとに `wag` / `alert` / `think` / `nod`（伏せ時は `nod` の代わりに `doze_off`）を実行します。発話中・音声処理中・探索中・`MOTION` 実行中は抑止します。実機で `think`（`quiet=30.6s / 26.5s`）、`alert`（`quiet=44.4s / 31.9s`）、`nod`（`quiet=43.3s`）の自律発火・完走を確認しました（`min_V=8.35〜8.36V`, `throttled=0x0`）。
+- **3方向「〇〇見つけて」探索（`extract_find_target` / `run_find_scan` / `find_in_views`）**: 「〇〇見つけて」「〇〇探して」「〇〇どこ？」で首 `P4` を左（`+30°`）・正面（`0°`）・右（`-30°`）に回して `ov5647` で撮影し、1回の Gemini Vision（`gemini-3.5-flash-lite`）呼び出しで比較します。見つかった方向へ顔を向けながら関西弁で報告し、見つからない場合は左右に首を振ります。
+  - 実機ログ（`3` 方向撮影 `4.75〜5.09s`、判定 `1.51〜3.18s`）: `「ブローチ見つけて。」→ found=False`、`「トローチ見つけて。」→ right`、`「チョコ探して。」→ center`、`「おかき探して。」→ center`。
+- **首上下コマンドと `HEAD_PITCH_OFFSET = +45°` 修正**: `head_up` / `head_down` / `head_center`（計30種＋褒めしっぽ振り）を追加した際、基準が低めだったため `pidog.py` を確認したところ `HEAD_PITCH_OFFSET = 45`（論理 `-45..+30°` → 生 `P5 = 0..+75°`、正面ニュートラル `+45°`）が抜けていました。`clamp_head()` へ `+45°` と `roll ±70°` クランプを反映し、`head_center=+45°` / `head_up=+65°` / `head_down=+10°` に統一しました。実機で `head_center` を実行し（`min_V=8.36V`, `throttled=0x0`）、正面角度が目視でちょうどよいことを確認しました。
+- **`wait_settled()` の実機ログ確認**: 歩行（`forward 4/4`, `elapsed=8.08s`, `min_V=8.319V`, `settled after_stand_align: std=(0.11, 0.05)`, `settled after_walk_exit: std=(0.09, 0.05)`）および `surprise`（`settled after_stand_to_sit: std=(0.06, 0.07)`, `settled after_trick_sit: std=(0.10, 0.05)`, `min_V=8.34V`）で静止待ちの動作を確認しました（「伏せ → お手」再試行は引き続き次回確認）。
+- **（参考）空 `Scribe結果: 「」` のログ分析**: 22ログ計 `545` 件（空 `135` 件 / 非空 `410` 件）を集計したところ、`RMS` 分布は空（`451〜2906`, 中央値 `901`, 最大 `14453`）と非空（`452〜`, 中央値 `950`）でほぼ重なっていました。`--vad-min-rms` を `650` に上げても空削減 `19%` に対して非空ロス `17%`（小声の「お座り。」「お手。」等を含む）となるため、閾値は `450` のまま維持しています。空率が高かったのは `MOTION` 動作中（`56.8%` vs 待機中 `20.5%`）と短時間発火（`<=0.85s` で `38.1%`）でした。
+
 ※ 室内の画像・音声・APIキー・1Password 参照・独自ボイスID・接続先情報はリポジトリに含めていません。
