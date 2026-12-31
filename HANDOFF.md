@@ -24,7 +24,7 @@ python3 -m experiments.replay
 | 姿勢 | [脚を1mmずつ指令して再測定](docs/lesson02.md)、[左後ろ脚の接地確認とヨガマットでの傾き復帰](experiments/05-trot-and-power.md)、[`P7`/`P8` 入れ替えテスト](experiments/06-touch-led-and-trot.md) | **元の右前・下（膝）サーボ／配線の修理と `P7`/`P8` 配線戻し**、硬い床との比較 |
 | タッチ・LED・音声AI | [D2/D3・しっぽ・音声・RGBStrip連動](experiments/06-touch-led-and-trot.md)、[Scribe＋Gemini＋ElevenLabs TTS（DNS 5秒遅延解消で約2.1〜2.6s応答）](experiments/07-voice-ai.md) | 環境音に合わせた `--vad-min-rms` 調整、`gemini-helium` 再評価 |
 | 箱の回避 | [検知・停止・左右の測距](docs/lesson03.md)を実機で確認。左右の旋回指令は模擬テストを通過 | 実際の旋回角、横への移動量、箱との最小間隔、通過の成否 |
-| 撮影と音声 | [内蔵カメラの調査](experiments/camera-csi.md)、[外付けカメラ、マイク、発話、LED](experiments/04-peripherals.md) | 内蔵カメラの故障箇所。映像は自律歩行の入力に使っていない |
+| 撮影と音声 | [内蔵カメラ（OV5647）の切り分けとケーブル交換復旧](experiments/camera-csi.md)、[外付けカメラ、マイク、発話、LED](experiments/04-peripherals.md) | 内蔵カメラ構成での歩行・トロット再検証（映像は自律歩行の入力に未使用） |
 
 ## 一番新しい実験
 
