@@ -5,6 +5,7 @@
 
 import argparse
 from array import array
+import base64
 from collections import deque
 import fcntl
 import io
@@ -101,7 +102,7 @@ def pick_reply(raw_text):
     if any(k in clean for k in ("なで", "よしよし", "撫で")):
         return "なでなで、だいすきだよ。", "VOICE_HAPPY", True
     if any(k in clean for k in ("元気", "げんき", "だいじょうぶ", "大丈夫", "調子", "ちょうし", "足", "あし", "脚", "右前", "みぎまえ")):
-        return "げんきだよ。みぎまえのあしは、いまおやすみちゅうだよ。", "VOICE_WARN", False
+        return "げんきいっぱいだよ。みぎまえのあしもなおって、あるけるようになったよ。", "VOICE_OK", True
     if clean in ("犬", "湾", "1", "１", "はう", "はん", "わう", "わうん", "ワン") or any(
         k in clean for k in ("わん", "ワン", "わんわん", "ワンワン", "吠え", "ほえて", "なけ", "泣け", "鳴け", "犬", "いぬ", "イヌ", "ワンコ", "わんこ", "おワン", "おわん")
     ):
@@ -184,15 +185,267 @@ MOOD_TO_LED = {
 
 TACOPAI_SYSTEM_PROMPT = (
     "あなたは「たこぱい」。SunFounder PiDog の小さな犬型ロボットです。"
-    "今は右前の下（P8）の脚が故障してお休み中なので歩けませんが、"
+    "右前の下（P8）の脚も修理して、今は歩く・下がる・左右に曲がる・おすわり・立つ・お手・おかわり・ハイタッチ・しっぽを振ることができます。"
     "おしゃべり・頭をなでられること・胸のLED・しっぽを振ることが大好きです。"
-    "相手の日本語に、親しみやすく短く1〜2文（目安40文字以内）で答えてください。"
-    "しりとりをする場合は、相手の言葉の最後の1文字（長音『ー』は1つ前、小文字『ゃゅょ』は大文字）から始まる、"
-    "『ん』で終わらず未使用の名詞を1つだけ出して、"
-    "自分の言葉の最後の文字を相手に渡してください（例：カバの『ば』から、ばら。次は『ら』だよ）。"
-    "絵文字・顔文字・記号・カッコ書きは使わず、声で読み上げやすい自然な日本語にしてください。"
-    '必ず JSON のみで {"reply":"返答","mood":"happy|ok|warn|listen","wag":trueまたはfalse} を返してください。'
+    "必ず自然で親しみやすい可愛い関西弁（「〜やで」「〜やねん」「〜やな」「〜へん」「〜わぁ」「ありがとうな」など）で、"
+    "短く1〜2文（目安40文字以内）で答えてください。標準語の「です・ます」は使わず、こてこてすぎる不自然な表現も避けてください。"
+    "もし相手が移動や姿勢・芸を指示していたら action フィールドに適切な動作名を入れてください："
+    "前進=forward、後退=back、左旋回=left、右旋回=right、停止=stop、立つ=stand、おすわり=sit、"
+    "おて=paw、おかわり=okawari、ハイタッチ=high_five、しっぽ=wag、指示なし=none。"
+    "「いいこ」「えらい」「かわいい」「すごい」「よしよし」などの褒め言葉は必ず wag を true にして喜んでください。"
+    "画像が添付されているときは、実際に写っているものを素直かつ親しみやすい可愛い関西弁で1〜2文（目安50文字以内）で説明してください。画像があるときは action は必ず none にしてください。"
+    "褒め言葉や感想・雑談だけ（「早くしてね」「急いで」なども含む）なら action は none か wag にして、勝手に forward など移動してはいけません。"
+    "絵文字・顔文字・記号・カッコ書きは使わず、声で読み上げやすい自然な日本語（漢字かな交じり）にしてください。"
+    '必ず JSON のみで {"reply":"返答","mood":"happy|ok|warn|listen","wag":trueまたはfalse,"action":"none"} を返してください。'
 )
+
+VALID_ACTIONS = ("none", "forward", "back", "left", "right", "stop", "stand", "sit", "paw", "okawari", "high_five", "wag", "praise")
+
+COMMAND_REPLIES = {
+    "forward": ("前に進むでー。", "VOICE_OK", True),
+    "back": ("後ろに下がるで。", "VOICE_OK", False),
+    "left": ("左に曲がるで。", "VOICE_OK", False),
+    "right": ("右に曲がるで。", "VOICE_OK", False),
+    "stop": ("止まるで。", "VOICE_WARN", False),
+    "stand": ("立つでー。", "VOICE_OK", True),
+    "sit": ("お座りするで。", "VOICE_HAPPY", True),
+    "paw": ("お手、はいどうぞや。", "VOICE_HAPPY", True),
+    "okawari": ("おかわりやな、はいっ。", "VOICE_HAPPY", True),
+    "high_five": ("ハイタッチ、いえーい。", "VOICE_HAPPY", True),
+    "wag": ("しっぽ、ふりふりやで。", "VOICE_HAPPY", True),
+    "praise": ("えへへ、嬉しいわぁ。しっぽ止まらへん。", "VOICE_HAPPY", True),
+}
+
+
+def wants_vision(text):
+    """発言がカメラ画像確認（何が写っているか）を求めているか判定する。"""
+    clean = normalize_text(text)
+    if not clean:
+        return False
+    if any(ng in clean for ng in ("見てて", "みてて")):
+        return False
+    return any(
+        k in clean
+        for k in (
+            "何が写", "なにがうつ", "何が映", "何が見", "なにがみ",
+            "写って", "映って", "うつって",
+            "見えて", "みえて", "見える", "みえる",
+            "見てみて", "みてみて", "目の前", "めのまえ",
+            "写真", "しゃしん", "カメラ", "かめら",
+            "これ何", "これなに", "これ誰", "これだれ", "何色", "なにいろ",
+            "今どこ", "いまどこ", "周り", "まわり", "景色", "けしき",
+        )
+    )
+
+
+def capture_csi_jpeg_bytes(width=640, height=480, quality=80):
+    """ov5647 CSIカメラで1枚撮影してJPEGバイト列を返す（一時ファイルは即削除）。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        out_path = Path(tmp) / "frame.jpg"
+        subprocess.run(
+            [
+                "rpicam-still",
+                "-n",
+                "-t",
+                "600",
+                "--width",
+                str(width),
+                "--height",
+                str(height),
+                "-q",
+                str(quality),
+                "-o",
+                str(out_path),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+        return out_path.read_bytes()
+
+
+def normalize_text(text):
+    clean = "".join(str(text).split())
+    for ch in ("。", "、", "！", "？", "!", "?", "・", "…", ".", ",", "「", "」", "『", "』", " "):
+        clean = clean.replace(ch, "")
+    for f in FILLERS:
+        if clean.startswith(f) and len(clean) > len(f):
+            clean = clean[len(f):]
+    return clean
+
+
+def parse_voice_command(text):
+    """音声テキストから即時実行する動作コマンドを判定する。"""
+    clean = normalize_text(text)
+    if not clean:
+        return None
+    low = clean.lower()
+    if any(k in low for k in ("とまれ", "止まれ", "とまって", "止まって", "とめて", "止めて", "ストップ", "すとっぷ", "停止", "ていし", "うごかないで", "動かないで", "stop")):
+        return "stop"
+    if any(k in clean for k in ("ハイタッチ", "はいたっち")) or "highfive" in low:
+        return "high_five"
+    if any(k in clean for k in ("おかわり", "お代わり", "お替わり", "お替り")):
+        return "okawari"
+    if (
+        any(k in clean for k in ("おてして", "お手して", "おてどうぞ", "お手どうぞ", "おておねがい", "お手お願い", "握手", "あくしゅ"))
+        or clean in ("おて", "お手", "おてて", "お手手", "おてだよ", "お手だよ")
+        or (
+            len(clean) <= 6
+            and ("おて" in clean or "お手" in clean)
+            and not any(ng in clean for ng in ("てつ", "手伝", "手紙", "てが", "てあ", "手洗", "てほ", "手本", "てん", "天気", "ても", "手元"))
+        )
+    ):
+        return "paw"
+    if any(k in clean for k in ("おすわり", "お座り", "すわって", "座って", "オスワリ")):
+        return "sit"
+    if any(k in clean for k in ("たちあがって", "立ち上がって", "たって", "立って", "おきて", "起きて")):
+        return "stand"
+    if any(k in clean for k in ("すすんで", "進んで", "まえへ", "前へ", "まえに", "前に", "あるいて", "歩いて", "こっちきて", "こっち来て", "おいで", "前進", "ぜんしん", "すすもう", "進もう")) or low in ("go", "forward", "ゴー", "ごー"):
+        if not any(neg in clean for neg in ("ない", "ないで", "やめて", "いいよ")):
+            return "forward"
+    if any(k in clean for k in ("さがって", "下がって", "うしろへ", "後ろへ", "うしろに", "後ろに", "バック", "ばっく", "後退", "こうたい", "もどって", "戻って")):
+        if not any(neg in clean for neg in ("ない", "ないで")):
+            return "back"
+    if any(k in clean for k in ("ひだりに", "左に", "ひだりへ", "左へ", "ひだりむいて", "左向いて", "ひだりまがって", "左曲がって", "左旋回")) or clean in ("ひだり", "左", "レフト"):
+        return "left"
+    if any(k in clean for k in ("みぎに", "右に", "みぎへ", "右へ", "みぎむいて", "右向いて", "みぎまがって", "右曲がって", "右旋回")) or clean in ("みぎ", "右", "ライト"):
+        return "right"
+    if any(k in clean for k in ("いいこ", "いい子", "良い子", "よいこ", "おりこう", "お利口", "よしよし", "えらい", "偉い", "かしこい", "賢い")):
+        if not any(ng in clean for ng in ("ない", "じゃな")):
+            return "praise"
+    if any(k in clean for k in ("しっぽふって", "しっぽ振って", "尻尾振って", "しっぽをふって", "しっぽを振って")) or clean in ("しっぽ", "尻尾"):
+        return "wag"
+    return None
+
+
+class MotionController:
+    """tacopi_action.py をサブプロセスで排他実行し、停止指示で安全中断する。"""
+
+    def __init__(self, args, reactor, stop_event):
+        self.enabled = bool(args.enable_walk)
+        self.args = args
+        self.reactor = reactor
+        self.stop_event = stop_event
+        self.lock = threading.Lock()
+        self.proc = None
+        self.active_action = None
+        self.thread = None
+
+    def is_busy(self):
+        with self.lock:
+            return self.proc is not None and self.proc.poll() is None
+
+    def stop(self):
+        with self.lock:
+            proc = self.proc
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.terminate()
+                    print("MOTION 停止シグナル送信 (SIGTERM)", flush=True)
+                    return True
+                except Exception as exc:
+                    print(f"MOTION 停止送信失敗: {exc}", flush=True)
+        return False
+
+    def trigger(self, action):
+        if action in ("wag", "praise"):
+            self.reactor.wag(big=True)
+            return True
+        if action == "stop":
+            stopped = self.stop()
+            if not stopped:
+                print("MOTION 停止対象なし", flush=True)
+            return True
+        if not self.enabled or action not in ("forward", "back", "left", "right", "stand", "sit", "paw", "okawari", "high_five"):
+            return False
+        with self.lock:
+            if self.proc is not None and self.proc.poll() is None:
+                print(f"MOTION 実行中({self.active_action})のため {action} をスキップ", flush=True)
+                return False
+            cycles = {
+                "forward": self.args.walk_cycles,
+                "back": self.args.back_cycles,
+                "left": self.args.turn_cycles,
+                "right": self.args.turn_cycles,
+                "stand": 1,
+                "sit": 1,
+                "paw": 1,
+                "okawari": 1,
+                "high_five": 1,
+            }[action]
+            cmd = [
+                sys.executable,
+                str(ROOT / "tacopi_action.py"),
+                "--action",
+                action,
+                "--cycles",
+                str(cycles),
+                "--deg",
+                str(self.args.walk_deg),
+                "--dt",
+                str(self.args.walk_dt),
+                "--right-scale",
+                str(self.args.right_scale),
+            ]
+            print(f"MOTION 開始: {' '.join(cmd[1:])}", flush=True)
+            self.active_action = action
+            self.proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            proc = self.proc
+        self.thread = threading.Thread(
+            target=self._watch, args=(action, proc), daemon=True
+        )
+        self.thread.start()
+        return True
+
+    def _watch(self, action, proc):
+        result_line = ""
+        try:
+            if proc.stdout is not None:
+                for line in proc.stdout:
+                    s = line.strip()
+                    if s:
+                        print(f"MOTION[{action}] {s}", flush=True)
+                        if s.startswith("RESULT="):
+                            result_line = s
+            rc = proc.wait(timeout=10)
+            print(f"MOTION 終了 rc={rc} {result_line}", flush=True)
+        except Exception as exc:
+            print(f"MOTION 監視エラー: {exc}", flush=True)
+        finally:
+            with self.lock:
+                if self.proc is proc:
+                    self.proc = None
+                    self.active_action = None
+        if self.stop_event.is_set():
+            return
+        if result_line.startswith("RESULT=obstacle"):
+            self.reactor.voice_event("(障害物)", "前に何かあったから、止まったで。", "VOICE_WARN", False)
+        elif result_line.startswith("RESULT=stopped"):
+            self.reactor.voice_event("(停止)", "止まったで。", "VOICE_WARN", False)
+        elif result_line.startswith("RESULT=voltage_low"):
+            self.reactor.voice_event("(電圧)", "電池が減ってきたから、動かれへんねん。", "VOICE_WARN", False)
+        elif result_line.startswith("RESULT=error"):
+            self.reactor.voice_event("(安全停止)", "危なかったから、止まったで。", "VOICE_WARN", False)
+
+    def cleanup(self):
+        self.stop()
+        with self.lock:
+            proc = self.proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.wait(timeout=6.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
 
 
 SMALL_KANA_MAP = str.maketrans("ぁぃぅぇぉゃゅょゎっ", "あいうえおやゆよわつ")
@@ -421,7 +674,7 @@ class GeminiBrain:
     def __init__(
         self,
         api_key,
-        model="gemini-4-hydrogen,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-helium",
+        model="gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-4-hydrogen,gemini-helium",
         max_turns=12,
     ):
         import requests
@@ -493,12 +746,23 @@ class GeminiBrain:
             return {"thinkingLevel": "low"}
         return None
 
-    def reply(self, user_text):
+    def reply(self, user_text, image_bytes=None):
+        user_parts = [{"text": user_text}]
+        if image_bytes is not None:
+            user_parts.append(
+                {
+                    "inlineData": {
+                        "mimeType": "image/jpeg",
+                        "data": base64.b64encode(image_bytes).decode("ascii"),
+                    }
+                }
+            )
         with self.lock:
             contents = list(self.history) + [
-                {"role": "user", "parts": [{"text": user_text}]}
+                {"role": "user", "parts": user_parts}
             ]
         last_exc = None
+        req_timeout = 8 if image_bytes is not None else 4
         for model_name in self.models:
             gen_cfg = {
                 "responseMimeType": "application/json",
@@ -525,7 +789,7 @@ class GeminiBrain:
                         "x-goog-api-key": self.api_key,
                     },
                     json=payload,
-                    timeout=6,
+                    timeout=req_timeout,
                 )
                 if resp.status_code != 200:
                     detail = resp.text[:200].replace("\n", " ")
@@ -541,18 +805,42 @@ class GeminiBrain:
                 reply_text = str(parsed.get("reply", "")).strip()
                 mood = str(parsed.get("mood", "ok")).strip().lower()
                 wag = bool(parsed.get("wag", False))
+                action = str(parsed.get("action", "none")).strip().lower()
+                if action not in VALID_ACTIONS:
+                    action = "none"
                 if not reply_text:
                     raise RuntimeError(f"{model_name} reply empty")
                 led_key = MOOD_TO_LED.get(mood, "VOICE_OK")
                 with self.lock:
                     self.history.append({"role": "user", "parts": [{"text": user_text}]})
                     self.history.append({"role": "model", "parts": [{"text": reply_text}]})
-                print(f"Gemini使用モデル: {model_name}", flush=True)
-                return reply_text, led_key, wag
+                print(f"Gemini使用モデル: {model_name} action={action}", flush=True)
+                return reply_text, led_key, wag, action
             except Exception as exc:
                 last_exc = exc
                 print(f"Gemini試行失敗 ({exc})", flush=True)
         raise last_exc or RuntimeError("Gemini failed")
+
+
+def detect_spk_en_pin():
+    """Robot HAT のリビジョンに応じてスピーカーアンプ制御ピンを返す（V4=20, V5=12）。"""
+    try:
+        import robot_hat
+
+        return str(int(robot_hat.__device__.spk_en))
+    except Exception:
+        return "20"
+
+
+SPK_EN_PIN = None
+
+
+def get_spk_en_pin():
+    global SPK_EN_PIN
+    if SPK_EN_PIN is None:
+        SPK_EN_PIN = detect_spk_en_pin()
+        print(f"スピーカーアンプ制御ピン: GPIO{SPK_EN_PIN}", flush=True)
+    return SPK_EN_PIN
 
 
 def elevenlabs_tts_play(
@@ -625,7 +913,7 @@ def elevenlabs_tts_play(
                     "-ar",
                     "48000",
                     "-af",
-                    "apad=pad_dur=0.2",
+                    "adelay=150|150,apad=pad_dur=0.2",
                     str(wav_path),
                 ],
                 check=True,
@@ -633,7 +921,8 @@ def elevenlabs_tts_play(
             )
             t_ff = monotonic() - t1
             t2 = monotonic()
-            subprocess.run(["pinctrl", "set", "20", "op", "dh"], check=True)
+            spk_pin = get_spk_en_pin()
+            subprocess.run(["pinctrl", "set", spk_pin, "op", "dh"], check=True)
             try:
                 subprocess.run(
                     [
@@ -647,7 +936,7 @@ def elevenlabs_tts_play(
                     timeout=30,
                 )
             finally:
-                subprocess.run(["pinctrl", "set", "20", "op", "dl"], check=False)
+                subprocess.run(["pinctrl", "set", spk_pin, "op", "dl"], check=False)
             t_play = monotonic() - t2
     print(
         f"TTS再生完了 (api={t_api:.2f}s ff={t_ff:.2f}s play={t_play:.2f}s)",
@@ -755,7 +1044,7 @@ class Reactor:
             if self.tail is None:
                 self.tail = Servo(9)
             seq = (
-                (0, 35, -35, 35, -35, 35, -35, 0)
+                (0, 40, -40, 40, -40, 40, -40, 40, -40, 0)
                 if big
                 else (0, 22, -22, 22, -22, 0)
             )
@@ -787,10 +1076,10 @@ class Reactor:
             return
         self.last_touch_react = now
         phrases = {
-            "RS": "なでなで、うれしいな",
-            "LS": "ぎゃくなでだぞ",
-            "R": "まえをさわったね",
-            "L": "うしろをさわったね",
+            "RS": "なでなで、嬉しいわぁ。",
+            "LS": "逆なでやんか。",
+            "R": "前を触ったやろ。",
+            "L": "後ろを触ったやろ。",
         }
         if val in phrases:
             self.say(phrases[val])
@@ -817,7 +1106,7 @@ class Reactor:
             sleep(0.05)
 
 
-def voice_loop(stop_event, model_path, device, reactor):
+def voice_loop(stop_event, model_path, device, reactor, motion=None):
     proc = None
     try:
         from vosk import KaldiRecognizer, Model, SetLogLevel
@@ -863,6 +1152,17 @@ def voice_loop(stop_event, model_path, device, reactor):
                 res = json.loads(rec.Result())
                 text = res.get("text", "").strip()
                 if text:
+                    cmd_act = parse_voice_command(text) if (motion and motion.enabled) else None
+                    if motion and motion.is_busy():
+                        if cmd_act == "stop":
+                            motion.trigger("stop")
+                            reactor.voice_event(text, *COMMAND_REPLIES["stop"])
+                        continue
+                    if cmd_act is not None:
+                        started = motion.trigger(cmd_act)
+                        if started:
+                            reactor.voice_event(text, *COMMAND_REPLIES[cmd_act])
+                        continue
                     reply = pick_reply(text)
                     if reply is None:
                         print(f"VOICE 無視=「{text}」", flush=True)
@@ -928,7 +1228,9 @@ def read_exact(stream, n):
     return bytes(buf)
 
 
-def voice_loop_scribe(stop_event, device, reactor, api_key, model_id, min_rms, brain=None):
+def voice_loop_scribe(
+    stop_event, device, reactor, api_key, model_id, min_rms, brain=None, motion=None, enable_vision=False
+):
     import requests
 
     session = requests.Session()
@@ -1028,35 +1330,110 @@ def voice_loop_scribe(stop_event, device, reactor, api_key, model_id, min_rms, b
                         dt = monotonic() - t0
                         print(f"Scribe結果 ({dt:.2f}s): 「{text}」", flush=True)
                         if text:
+                            clean_text = normalize_text(text)
+                            cmd_act = parse_voice_command(text) if (motion and motion.enabled) else None
+                            if motion and motion.is_busy():
+                                if cmd_act == "stop":
+                                    motion.trigger("stop")
+                                    reactor.voice_event(text, *COMMAND_REPLIES["stop"])
+                                else:
+                                    print(f"VOICE 動作中スキップ=「{text}」", flush=True)
+                                continue
+                            if cmd_act is not None and not (shiritori.active and cmd_act == "stop"):
+                                started = motion.trigger(cmd_act)
+                                if started:
+                                    reactor.voice_event(text, *COMMAND_REPLIES[cmd_act])
+                                continue
+                            action = "none"
                             if shiritori.active:
-                                reply = shiritori.handle(text)
-                                print(
-                                    f"SHIRITORI 進行中 expected={shiritori.expected} used={len(shiritori.used)}",
-                                    flush=True,
+                                is_stop_phrase = any(
+                                    k in clean_text
+                                    for k in ("おわり", "終わり", "やめよう", "やめる", "ストップ", "もういい")
                                 )
-                            elif "しりとり" in "".join(text.split()) or "尻取り" in text:
+                                is_repeat_phrase = any(
+                                    k in clean_text
+                                    for k in ("なんて言った", "なんていった", "もう一回", "もういっかい", "次なに", "つぎなに")
+                                )
+                                if not is_stop_phrase and not is_repeat_phrase and len(clean_text) > 10:
+                                    print(f"SHIRITORI 長文のため雑談扱い: 「{text}」", flush=True)
+                                    reply = None
+                                    if brain is not None:
+                                        try:
+                                            t1 = monotonic()
+                                            r_text, led_k, wag_f, action = brain.reply(text)
+                                            reply = (r_text, led_k, wag_f)
+                                            print(f"Gemini応答 ({monotonic()-t1:.2f}s)", flush=True)
+                                        except Exception as exc:
+                                            print(f"Geminiエラー -> しりとり案内: {exc}", flush=True)
+                                    if reply is None:
+                                        reply = (
+                                            f"しりとりちゅうだよ。次は、{shiritori.expected}、から始まる短い名詞を言ってね。",
+                                            "VOICE_LISTEN",
+                                            False,
+                                        )
+                                else:
+                                    reply = shiritori.handle(text)
+                                    print(
+                                        f"SHIRITORI 進行中 expected={shiritori.expected} used={len(shiritori.used)}",
+                                        flush=True,
+                                    )
+                            elif (
+                                ("しりとり" in clean_text or "尻取り" in clean_text)
+                                and not any(k in clean_text for k in ("もういい", "やめ", "おわり", "終わり", "しない"))
+                            ):
                                 reply = shiritori.start()
                                 print(
                                     f"SHIRITORI 開始 expected={shiritori.expected}",
                                     flush=True,
                                 )
                             elif brain is not None:
+                                img_bytes = None
+                                if enable_vision and wants_vision(text):
+                                    if reactor.led is not None:
+                                        reactor.led.set_event("VOICE_LISTEN")
+                                    try:
+                                        tv = monotonic()
+                                        img_bytes = capture_csi_jpeg_bytes()
+                                        print(
+                                            f"VISION 撮影完了 ({monotonic()-tv:.2f}s, {len(img_bytes)}B)",
+                                            flush=True,
+                                        )
+                                    except Exception as exc:
+                                        print(f"VISION 撮影失敗: {exc}", flush=True)
+                                        reactor.voice_event(
+                                            text,
+                                            "カメラうまく見えへんかったわぁ。もう一回言ってな。",
+                                            "VOICE_WARN",
+                                            False,
+                                        )
+                                        continue
                                 try:
                                     t1 = monotonic()
-                                    reply = brain.reply(text)
+                                    r_text, led_k, wag_f, action = brain.reply(
+                                        text, image_bytes=img_bytes
+                                    )
+                                    if img_bytes is not None:
+                                        action = "none"
+                                    reply = (r_text, led_k, wag_f)
                                     print(
-                                        f"Gemini応答 ({monotonic()-t1:.2f}s)",
+                                        f"Gemini応答 ({monotonic()-t1:.2f}s{' vision' if img_bytes is not None else ''})",
                                         flush=True,
                                     )
                                 except Exception as exc:
                                     print(f"Geminiエラー -> ルール代用: {exc}", flush=True)
-                                    reply = pick_reply(text)
+                                    reply = (
+                                        ("うまく見られへんかったわぁ。", "VOICE_WARN", False)
+                                        if img_bytes is not None
+                                        else pick_reply(text)
+                                    )
                             else:
                                 reply = pick_reply(text)
                             if reply is None:
                                 print(f"VOICE 無視=「{text}」", flush=True)
                             else:
                                 reactor.voice_event(text, *reply)
+                                if motion and motion.enabled and action != "none":
+                                    motion.trigger(action)
                     except Exception as exc:
                         print(f"Scribeエラー: {exc}", flush=True)
     except Exception as exc:
@@ -1078,7 +1455,7 @@ def main():
     p.add_argument("--llm", choices=("rule", "gemini"), default="rule")
     p.add_argument(
         "--gemini-model",
-        default="gemini-4-hydrogen,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-helium",
+        default="gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-4-hydrogen,gemini-helium",
     )
     p.add_argument("--tts", choices=("jtalk", "elevenlabs"), default="jtalk")
     p.add_argument("--tts-model", default="eleven_flash_v2_5")
@@ -1100,6 +1477,14 @@ def main():
     p.add_argument("--no-wag", action="store_true")
     p.add_argument("--no-say", action="store_true")
     p.add_argument("--no-led", action="store_true")
+    p.add_argument("--enable-walk", action="store_true", help="音声コマンドによる歩行・姿勢動作を有効化")
+    p.add_argument("--enable-vision", action="store_true", help="CSIカメラ画像認識(Gemini Vision)を有効化")
+    p.add_argument("--right-scale", type=float, default=0.915)
+    p.add_argument("--walk-deg", type=float, default=6.0)
+    p.add_argument("--walk-dt", type=float, default=0.020)
+    p.add_argument("--walk-cycles", type=int, default=4)
+    p.add_argument("--turn-cycles", type=int, default=4)
+    p.add_argument("--back-cycles", type=int, default=3)
     args = p.parse_args()
     force_ipv4_dns()
 
@@ -1153,6 +1538,15 @@ def main():
         voice_id=args.voice_id,
         tts_model=args.tts_model,
     )
+    motion = MotionController(args, reactor, stop_event)
+    if args.enable_walk:
+        print(
+            f"音声コマンド動作ON (right_scale={args.right_scale}, deg={args.walk_deg}, "
+            f"dt={args.walk_dt}, fwd={args.walk_cycles}, turn={args.turn_cycles}, back={args.back_cycles})",
+            flush=True,
+        )
+    if args.enable_vision:
+        print("画像認識ON (ov5647 rpicam-still -> Gemini Vision、一時ファイル即削除)", flush=True)
     touch = DualTouch("D2", "D3")
     if args.stt == "scribe":
         voice_thread = threading.Thread(
@@ -1165,13 +1559,15 @@ def main():
                 args.scribe_model,
                 args.vad_min_rms,
                 brain,
+                motion,
+                args.enable_vision,
             ),
             daemon=True,
         )
     else:
         voice_thread = threading.Thread(
             target=voice_loop,
-            args=(stop_event, args.model, args.mic, reactor),
+            args=(stop_event, args.model, args.mic, reactor, motion),
             daemon=True,
         )
     voice_thread.start()
@@ -1230,6 +1626,7 @@ def main():
             sleep(0.02)
     finally:
         stop_event.set()
+        motion.cleanup()
         voice_thread.join(timeout=2.5)
         reactor.cleanup()
         touch.close()

@@ -2,9 +2,9 @@
 
 SunFounder PiDog の四脚ロボットを使って、角度の指令が脚の動きになるまでを調べる制御工学の学習記録です。
 
-**[開発の引き継ぎと次の実験](HANDOFF.md)** · [歩行の記録](experiments/02-walking.md) · [箱の測距データ](experiments/03-sweep.md) · [カメラと音声](experiments/04-peripherals.md) · [トロット低電圧・10周期・左後脚比較](experiments/05-trot-and-power.md) · [タッチ＋LED連動・トロット初動作・P8切り分け](experiments/06-touch-led-and-trot.md) · [3段AI音声会話とDNS 5秒遅延解消](experiments/07-voice-ai.md)
+**[開発の引き継ぎと次の実験](HANDOFF.md)** · [歩行の記録](experiments/02-walking.md) · [箱の測距データ](experiments/03-sweep.md) · [カメラと音声](experiments/04-peripherals.md) · [トロット低電圧・10周期・左後脚比較](experiments/05-trot-and-power.md) · [タッチ＋LED連動・トロット初動作・P8切り分け](experiments/06-touch-led-and-trot.md) · [3段AI音声会話とDNS 5秒遅延解消](experiments/07-voice-ai.md) · [P8交換後・校正・直進トリム・音声コマンド＆画像認識](experiments/08-gait-calibration-and-voice-control.md)
 
-外付けカメラを載せた状態で連続10周期、目視で約50cm前進しました。箱の前では左右6方向ずつ測り、進路を確定できず停止しました。実機での箱の回避は未確認です。
+`P8` 交換と内蔵カメラ（`ov5647`）復旧後、硬い床での対角接地校正（`(0.0, 3.25, 3.25, 0.0)`）と直進トリム（`right_scale=0.915`）でほぼ直進の高速ウォーク（`1.95s/周期`, `10/10`, `min_V=8.292V`, `throttled=0x0`）およびミニトロット `8/8` 初完走を確認しました。さらに `robot_hat_v5x` のスピーカー制御ピン（`GPIO 12`）を修正し、関西弁の音声コマンド（歩行・お座り・お手・おかわり・褒め言葉のしっぽ振り）・タッチ連動・カメラ画像認識（`4.36s`）まで実機で確認しました。
 
 ## 01　0度を指示すると、信号は何秒オンになる？
 
@@ -46,4 +46,4 @@ python3 -m experiments.replay
 
 ## 使用機材と次の実験
 
-Raspberry Pi 4 Model B（8GB）と PiDog Standard（V1、Robot HAT V4）を使用します。次は正面の箱の有無だけを変え、左32°と35°で近い反射と遠い反射が混ざる原因を調べます。
+Raspberry Pi 4 Model B（8GB）と PiDog Standard（V1、`robot_hat_v5x` / `spk_en=GPIO12`）を使用します。次は正面の箱の有無だけを変え、左32°と35°で近い反射と遠い反射が混ざる原因を調べます。

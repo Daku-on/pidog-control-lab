@@ -1,6 +1,6 @@
 # たこぱいの開発引き継ぎ
 
-2026年12月29日更新。SunFounder PiDog を使って、初めて制御工学に触れる人が実験と結果の読み方を学ぶプロジェクトです。呼び名は「たこぱい」。ファイル名は既存の `tacopi` 表記を残しています。
+2026年12月31日更新。SunFounder PiDog を使って、初めて制御工学に触れる人が実験と結果の読み方を学ぶプロジェクトです。呼び名は「たこぱい」。ファイル名は既存の `tacopi` 表記を残しています。
 
 ## 次の担当者が最初に見ること
 
@@ -20,11 +20,11 @@ python3 -m experiments.replay
 | 観点 | 確認したこと | まだ分からないこと |
 | --- | --- | --- |
 | サーボ | [181点の角度指令と12系統のゼロ調整](experiments/01-servo.md)を公式の計算と比較 | 軸が実際に動いた角度、荷重によるずれ |
-| 直進 | [歩行6試行](experiments/02-walking.md)、[10周期の測定値](experiments/data/walk-10.csv)、[午後のトロット・10周期・電圧記録](experiments/05-trot-and-power.md)、[トロット初動作（0.50s）・ミニトロット（0.40s）](experiments/06-touch-led-and-trot.md)。外付けカメラ搭載で約50cmは目視の概算 | 移動距離のばらつき、左ドリフト量、`P8` 復旧後のトロット安定性 |
-| 姿勢 | [脚を1mmずつ指令して再測定](docs/lesson02.md)、[左後ろ脚の接地確認とヨガマットでの傾き復帰](experiments/05-trot-and-power.md)、[`P7`/`P8` 入れ替えテスト](experiments/06-touch-led-and-trot.md) | **元の右前・下（膝）サーボ／配線の修理と `P7`/`P8` 配線戻し**、硬い床との比較 |
-| タッチ・LED・音声AI | [D2/D3・しっぽ・音声・RGBStrip連動](experiments/06-touch-led-and-trot.md)、[Scribe＋Gemini＋ElevenLabs TTS（DNS 5秒遅延解消で約2.1〜2.6s応答）](experiments/07-voice-ai.md) | 環境音に合わせた `--vad-min-rms` 調整、`gemini-helium` 再評価 |
+| 直進 | [歩行6試行](experiments/02-walking.md)、[10周期の測定値](experiments/data/walk-10.csv)、[午後のトロット・10周期・電圧記録](experiments/05-trot-and-power.md)、[トロット初動作（0.50s）・ミニトロット（0.40s）](experiments/06-touch-led-and-trot.md)、[P8交換後のウォーク3段階・高速ウォーク（1.95s）・ミニトロット8/8初完走・直進トリム0.915](experiments/08-gait-calibration-and-voice-control.md) | 公式 `Trot`（`0.44s`）の転倒防止、滑り止めと上げ高の関係、移動距離の定量計測 |
+| 姿勢 | [脚を1mmずつ指令して再測定](docs/lesson02.md)、[左後ろ脚の接地確認とヨガマットでの傾き復帰](experiments/05-trot-and-power.md)、[`P7`/`P8` 入れ替えテスト](experiments/06-touch-led-and-trot.md)、[硬い床での対角接地校正 `(0.0, 3.25, 3.25, 0.0)`](experiments/08-gait-calibration-and-voice-control.md) | `REFERENCE` の水準器基準確認、硬い床とヨガマットでの歩容比較（`src/tacopi_posture.py` は既存テスト維持のため旧値） |
+| タッチ・LED・音声AI・画像認識 | [D2/D3・しっぽ・音声・RGBStrip連動](experiments/06-touch-led-and-trot.md)、[Scribe＋Gemini＋ElevenLabs TTS（DNS 5秒遅延解消）](experiments/07-voice-ai.md)、[`GPIO 12` 修正・関西弁音声コマンド（歩行/お座り/お手/おかわり/褒めしっぽ）・CSI画像認識 `4.36s`](experiments/08-gait-calibration-and-voice-control.md) | 環境音に合わせた `--vad-min-rms` 調整、`back`/`left`/`right`/`high_five` の実機確認、TTS 429 時の再試行 |
 | 箱の回避 | [検知・停止・左右の測距](docs/lesson03.md)を実機で確認。左右の旋回指令は模擬テストを通過 | 実際の旋回角、横への移動量、箱との最小間隔、通過の成否 |
-| 撮影と音声 | [内蔵カメラ（OV5647）の切り分けとケーブル交換復旧](experiments/camera-csi.md)、[外付けカメラ、マイク、発話、LED](experiments/04-peripherals.md) | 内蔵カメラ構成での歩行・トロット再検証（映像は自律歩行の入力に未使用） |
+| 撮影と音声 | [内蔵カメラ（OV5647）の切り分けとケーブル交換復旧](experiments/camera-csi.md)、[外付けカメラ、マイク、発話、LED](experiments/04-peripherals.md)、[CSIカメラ×Gemini Vision実機応答](experiments/08-gait-calibration-and-voice-control.md) | 自律歩行への視覚活用の検討 |
 
 ## 一番新しい実験
 
@@ -37,8 +37,8 @@ python3 -m experiments.replay
 
 ## 実機の前提
 
-- Raspberry Pi 4 Model B、PiDog Standard V1、Robot HAT V4、Raspberry Pi OS 64-bit Trixie。実機は Python 3.13.5、pidog 1.4.0、robot_hat 2.5.8、smbus2 0.4.3。
-- 実機の `~/pidog-lab` に [姿勢計算](src/tacopi_posture.py)、[歩行](src/tacopi_walk.py)、[自律歩行](src/tacopi_patrol.py) の3ファイルを同じ階層で配置しています。試行後に公開版と照合しました。起動時の自動歩行はありません。
+- Raspberry Pi 4 Model B、PiDog Standard V1、`robot_hat_v5x`（`spk_en = GPIO 12`、`tacopi-say` と `tacopi_companion.py` は `robot_hat.__device__.spk_en` を自動検出）、Raspberry Pi OS 64-bit Trixie。実機は Python 3.13.5、pidog 1.4.0、robot_hat 2.5.8、smbus2 0.4.3。
+- 実機の `~/pidog-lab` に [姿勢計算](src/tacopi_posture.py)、[歩行](src/tacopi_walk.py)、[自律歩行](src/tacopi_patrol.py) に加え、[高速歩行](tools/pi/tacopi_fast_walk.py)、[対角校正](tools/pi/tacopi_cal_legs.py)、[音声動作ランナー](tools/pi/tacopi_action.py)、[コンパニオン](tools/pi/tacopi_companion.py) を配置。実機側の `tacopi_posture.py` は 12/31 校正後の `DOWN_MM = (0.0, 3.25, 3.25, 0.0)` に更新済み（公開版 `src/` はテスト整合のため旧値）。起動時の自動歩行はありません。
 - 犬から見て左前 P2・P3、右前 P7・P8、左後 P0・P1、右後 P10・P11。足先の初期補正は左前を2mm、右後を1.5mm下げる設定。P9はしっぽ。首はP4が左右、P6が傾き、P5が上下。P6の合計補正は−41°で、既存の−20°と追加分−21°を二重に加えないこと。
 - SH3001 の読み値は左右−4.31°、前後＋0.55°が目視でまっすぐだったときの基準。姿勢制御の許容幅は各±1.2°、通常の歩行開始は各±2.5°以内です。この個体の数値を別の機体にそのまま適用しないでください。
 - [10周期の試行関数](experiments/ten_cycles.py) は当時の一時コードを記録用に整理したものです。通常の歩行は1〜2周期、自律歩行は最大3周期。実機で異なるディレクトリのコピーを同時使用すると、状態や排他制御を共有できません。

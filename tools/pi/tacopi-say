@@ -8,11 +8,12 @@ if ! grep -q sndrpihifiberry /proc/asound/cards; then
   sleep 2
 fi
 grep -q sndrpihifiberry /proc/asound/cards
+spk_pin=$(~/.venvs/pidog/bin/python -c 'import robot_hat; print(int(robot_hat.__device__.spk_en))' 2>/dev/null || echo 20)
 tmp=$(mktemp -d)
 trap 'rm -f "$tmp/raw.wav" "$tmp/voice.wav"; rmdir "$tmp"' EXIT
 printf '%s\n' "${*:-こんにちは、たこぱいです。今日も一緒に遊ぼう。}" | open_jtalk -x /var/lib/mecab/dic/open-jtalk/naist-jdic -m /usr/share/hts-voice/nitech-jp-atr503-m001/nitech_jp_atr503_m001.htsvoice -fm 4 -r 1.06 -ow "$tmp/raw.wav"
 sox "$tmp/raw.wav" -b 16 -c 2 -r 48000 "$tmp/voice.wav" gain -n -18 pad 0.3 0.2
 soxi -D "$tmp/voice.wav"
-trap 'pinctrl set 20 op dl; rm -f "$tmp/raw.wav" "$tmp/voice.wav"; rmdir "$tmp"' EXIT
-pinctrl set 20 op dh
+trap 'pinctrl set "$spk_pin" op dl; rm -f "$tmp/raw.wav" "$tmp/voice.wav"; rmdir "$tmp"' EXIT
+pinctrl set "$spk_pin" op dh
 timeout 30 aplay -D plughw:CARD=sndrpihifiberry,DEV=0 "$tmp/voice.wav"
