@@ -733,17 +733,116 @@ class ShiritoriGame:
         )
 
 
+JEV_ACTION_CRITERIA = {
+    "none": "動作の指示ではない",
+    "forward": "前に進む・歩く・こっちへ来る",
+    "back": "後ろに下がる・バックする",
+    "left": "左に曲がる・左を向く",
+    "right": "右に曲がる・右を向く",
+    "stop": "動きを止める・ストップ",
+    "stand": "立つ・起き上がる",
+    "sit": "お座りする・しゃがむ",
+    "lie": "伏せをする・寝そべる",
+    "paw": "お手・握手をする",
+    "okawari": "おかわり（左手のお手）をする",
+    "high_five": "ハイタッチする",
+    "beg": "ちんちん・ちょうだい・可愛いアピールをする",
+    "stretch": "伸び・ストレッチをする",
+    "push_up": "腕立て伏せ・筋トレをする",
+    "scratch": "かきかきする",
+    "twist": "ダンス・踊る・腰振りをする",
+    "lick_hand": "ペロペロ・なめる仕草",
+    "feet_shake": "足をぶるぶる振る",
+    "doze_off": "うとうと・居眠りする",
+    "sploot": "ごろん・びろーんと脱力する",
+    "attack": "威嚇・構える・がおーとする",
+    "howling": "遠吠え・アオーンと吠える",
+    "surprise": "びっくり・驚く",
+    "nod": "うなずく・同意する",
+    "shake_head": "首を横に振る・いやいやする",
+    "think": "首をかしげる・考える",
+    "fluster": "あわあわ・焦る",
+    "alert": "きょろきょろ・警戒・見張る",
+    "wag": "しっぽを振る",
+}
+
+
+class JevRouter:
+    """TypeSafe AI Jev (System One) による超高速意図・モデル振り分けルーター。"""
+
+    def __init__(self, api_key, model="jev-latest"):
+        import requests
+
+        self.api_key = api_key
+        self.model = model
+        self.session = requests.Session()
+        self.url = "https://api.typesafe.ai/v1/systemone"
+
+    def route(self, text):
+        payload = {
+            "model": self.model,
+            "state": text,
+            "questions": {
+                "route": {
+                    "type": "choice",
+                    "instructions": "犬型ロボットたこぱいへの発話を1つに振り分けてください",
+                    "criteria": {
+                        "action": "体や首を動かす明確な指示・芸のお願い（例: 座って、なんか踊って、こっち来て、おねだりして）",
+                        "vision": "カメラで目の前のものや色・周りを見て答えてほしい質問",
+                        "shiritori": "しりとりを始めたいという提案",
+                        "fast_chat": "挨拶・感想・褒め言葉・短い雑談などすぐ返すべき会話",
+                        "deep_chat": "科学・仕組み・理由・比較・相談・計算・長い解説など、少し時間をかけてでも賢いモデルでしっかり答えるべき質問",
+                        "ignore": "意味のない独り言・相槌だけ（「うん」「あー」「。」「えーと」等）・ノイズ",
+                    },
+                },
+                "action": {
+                    "type": "choice",
+                    "instructions": "もし動作指示なら一番合う動作を1つ選んでください。動作指示でなければ none を選んでください",
+                    "criteria": JEV_ACTION_CRITERIA,
+                },
+                "needs_vision": {
+                    "type": "noul",
+                    "instructions": "この質問に答えるにはロボットのカメラ画像を見る必要がありますか？",
+                },
+            },
+        }
+        resp = self.session.post(
+            self.url,
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=3,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(f"Jev HTTP {resp.status_code}: {resp.text[:160]}")
+        ans = resp.json().get("answers", {})
+        r_obj = ans.get("route", {})
+        a_obj = ans.get("action", {})
+        v_obj = ans.get("needs_vision", {})
+        return (
+            str(r_obj.get("choice", "fast_chat")),
+            float(r_obj.get("confidence", 0.0)),
+            str(a_obj.get("choice", "none")),
+            float(a_obj.get("confidence", 0.0)),
+            float(v_obj.get("noul", 0.0)),
+        )
+
+
 class GeminiBrain:
     def __init__(
         self,
         api_key,
         model="gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-4-hydrogen,gemini-helium",
+        deep_model="gemini-4-carbon,gemini-4-helium,gemini-4-hydrogen,gemini-3.5-flash-lite",
         max_turns=12,
     ):
         import requests
 
         self.api_key = api_key
         self.models = [m.strip() for m in model.split(",") if m.strip()]
+        self.deep_models = [m.strip() for m in deep_model.split(",") if m.strip()]
         self.max_turns = max_turns
         self.history = deque(maxlen=max_turns * 2)
         self.lock = threading.Lock()
@@ -802,14 +901,35 @@ class GeminiBrain:
                 continue
         return []
 
-    def _thinking_config(self, model_name):
+    def _thinking_config(self, model_name, deep=False):
+        if deep and any(k in model_name for k in ("carbon", "helium", "hydrogen", "neon")):
+            return {"thinkingLevel": "low"}
         if "helium" in model_name or "flash-lite" in model_name:
             return {"thinkingLevel": "minimal"}
         if "hydrogen" in model_name:
             return {"thinkingLevel": "low"}
         return None
 
-    def reply(self, user_text, image_bytes=None):
+    def reply_deep(self, user_text):
+        return self.reply(
+            user_text,
+            models_override=self.deep_models,
+            timeout_override=22,
+            max_tokens=800,
+            deep=True,
+            system_extra="今回は少しじっくり考える質問です。わかりやすく2〜3文（目安80文字以内）の可愛い関西弁で答えてください。action は必ず none にしてください。",
+        )
+
+    def reply(
+        self,
+        user_text,
+        image_bytes=None,
+        models_override=None,
+        timeout_override=None,
+        max_tokens=400,
+        deep=False,
+        system_extra="",
+    ):
         user_parts = [{"text": user_text}]
         if image_bytes is not None:
             user_parts.append(
@@ -825,18 +945,28 @@ class GeminiBrain:
                 {"role": "user", "parts": user_parts}
             ]
         last_exc = None
-        req_timeout = 8 if image_bytes is not None else 4
-        for model_name in self.models:
+        req_timeout = (
+            timeout_override
+            if timeout_override is not None
+            else (8 if image_bytes is not None else 4)
+        )
+        sys_prompt = (
+            f"{TACOPAI_SYSTEM_PROMPT}\n{system_extra}"
+            if system_extra
+            else TACOPAI_SYSTEM_PROMPT
+        )
+        target_models = models_override if models_override is not None else self.models
+        for model_name in target_models:
             gen_cfg = {
                 "responseMimeType": "application/json",
                 "temperature": 0.7,
-                "maxOutputTokens": 400,
+                "maxOutputTokens": max_tokens,
             }
-            tc = self._thinking_config(model_name)
+            tc = self._thinking_config(model_name, deep=deep)
             if tc is not None:
                 gen_cfg["thinkingConfig"] = tc
             payload = {
-                "systemInstruction": {"parts": [{"text": TACOPAI_SYSTEM_PROMPT}]},
+                "systemInstruction": {"parts": [{"text": sys_prompt}]},
                 "contents": contents,
                 "generationConfig": gen_cfg,
             }
@@ -1309,12 +1439,43 @@ def read_exact(stream, n):
 
 
 def voice_loop_scribe(
-    stop_event, device, reactor, api_key, model_id, min_rms, brain=None, motion=None, enable_vision=False
+    stop_event, device, reactor, api_key, model_id, min_rms, brain=None, motion=None, enable_vision=False, jev=None
 ):
     import requests
 
     session = requests.Session()
     shiritori = ShiritoriGame(brain=brain)
+    deep_lock = threading.Lock()
+    deep_state = {"busy": False}
+
+    def run_deep_async(user_text):
+        try:
+            t_d = monotonic()
+            r_text, led_k, wag_f, _ = brain.reply_deep(user_text)
+            print(f"DEEP 応答完了 ({monotonic()-t_d:.2f}s)", flush=True)
+            # 先行の「うーん、考えてみるわぁ」が喋り終わるまで少し待つ
+            wait_until = monotonic() + 7.0
+            while reactor.is_speaking() and monotonic() < wait_until and not stop_event.is_set():
+                sleep(0.1)
+            if not stop_event.is_set():
+                reactor.voice_event(user_text, r_text, led_k, wag_f)
+                if motion and motion.enabled and not motion.is_busy():
+                    motion.trigger("nod")
+        except Exception as exc:
+            print(f"DEEP 応答エラー: {exc}", flush=True)
+            if not stop_event.is_set():
+                wait_until = monotonic() + 5.0
+                while reactor.is_speaking() and monotonic() < wait_until:
+                    sleep(0.1)
+                reactor.voice_event(
+                    user_text,
+                    "ごめんな、ちょっと難しすぎて分からへんかったわぁ。",
+                    "VOICE_WARN",
+                    False,
+                )
+        finally:
+            with deep_lock:
+                deep_state["busy"] = False
     proc = None
     try:
         chunk_bytes = 1600  # 16kHz * 2B * 0.05s = 50ms
@@ -1467,8 +1628,66 @@ def voice_loop_scribe(
                                     flush=True,
                                 )
                             elif brain is not None:
+                                jev_route = "fast_chat"
+                                jev_vis = False
+                                if jev is not None:
+                                    try:
+                                        tj = monotonic()
+                                        j_r, j_rc, j_a, j_ac, j_vn = jev.route(text)
+                                        print(
+                                            f"JEV ({monotonic()-tj:.2f}s) route={j_r}({j_rc:.2f}) act={j_a}({j_ac:.2f}) vis={j_vn:.2f}",
+                                            flush=True,
+                                        )
+                                        if j_r == "ignore" and j_rc >= 0.70:
+                                            print(f"VOICE JEV無視=「{text}」", flush=True)
+                                            continue
+                                        if j_r == "shiritori" and j_rc >= 0.70:
+                                            reply = shiritori.start()
+                                            print(f"SHIRITORI 開始 (JEV) expected={shiritori.expected}", flush=True)
+                                            reactor.voice_event(text, *reply)
+                                            continue
+                                        if (
+                                            motion
+                                            and motion.enabled
+                                            and j_r == "action"
+                                            and j_a in COMMAND_REPLIES
+                                            and j_ac >= 0.55
+                                        ):
+                                            started = motion.trigger(j_a)
+                                            if started:
+                                                reactor.voice_event(text, *COMMAND_REPLIES[j_a])
+                                            continue
+                                        jev_route = j_r
+                                        jev_vis = (j_r == "vision" and j_rc >= 0.55) or (j_vn >= 0.65)
+                                    except Exception as exc:
+                                        print(f"JEVエラー -> 通常判定: {exc}", flush=True)
+                                if (jev_route == "deep_chat") and not (enable_vision and (jev_vis or wants_vision(text))):
+                                    with deep_lock:
+                                        already_deep = deep_state["busy"]
+                                        if not already_deep:
+                                            deep_state["busy"] = True
+                                    if already_deep:
+                                        reactor.voice_event(
+                                            text,
+                                            "まだ前のやつ考えてるねん、ちょっと待ってな。",
+                                            "VOICE_LISTEN",
+                                            False,
+                                        )
+                                        continue
+                                    reactor.voice_event(
+                                        text,
+                                        "うーん、ちょっとじっくり考えてみるわぁ。",
+                                        "VOICE_LISTEN",
+                                        False,
+                                    )
+                                    if motion and motion.enabled and not motion.is_busy():
+                                        motion.trigger("think")
+                                    threading.Thread(
+                                        target=run_deep_async, args=(text,), daemon=True
+                                    ).start()
+                                    continue
                                 img_bytes = None
-                                if enable_vision and wants_vision(text):
+                                if enable_vision and (jev_vis or wants_vision(text)):
                                     if reactor.led is not None:
                                         reactor.led.set_event("VOICE_LISTEN")
                                     try:
@@ -1537,6 +1756,11 @@ def main():
         "--gemini-model",
         default="gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-4-hydrogen,gemini-helium",
     )
+    p.add_argument(
+        "--gemini-deep-model",
+        default="gemini-4-carbon,gemini-4-helium,gemini-4-hydrogen,gemini-3.5-flash-lite",
+    )
+    p.add_argument("--enable-jev", action="store_true", help="TypeSafe AI Jev による高速振り分けを有効化")
     p.add_argument("--tts", choices=("jtalk", "elevenlabs"), default="jtalk")
     p.add_argument("--tts-model", default="eleven_v4_turbo,eleven_turbo_v2_5,eleven_flash_v2_5")
     p.add_argument("--voice-id", default="JBFqnCBsd6RMkjVDRZzb")
@@ -1570,14 +1794,17 @@ def main():
 
     api_key = None
     gemini_key = None
+    jev_key = None
     if args.keys_stdin:
         api_key = sys.stdin.readline().strip()
         gemini_key = sys.stdin.readline().strip()
+        jev_key = sys.stdin.readline().strip()
     elif args.key_stdin:
         api_key = sys.stdin.readline().strip()
     else:
         api_key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        jev_key = os.environ.get("TYPESAFE_API_KEY", "").strip()
 
     if args.stt == "scribe" or args.tts == "elevenlabs":
         if not api_key:
@@ -1592,8 +1819,24 @@ def main():
             raise SystemExit(
                 "エラー: GEMINI_API_KEY が空です（--keys-stdin または環境変数で渡してください）"
             )
-        brain = GeminiBrain(gemini_key, model=args.gemini_model)
-        print(f"Gemini APIキーをメモリに読み込みました（model={args.gemini_model}、値は非表示）", flush=True)
+        brain = GeminiBrain(
+            gemini_key,
+            model=args.gemini_model,
+            deep_model=args.gemini_deep_model,
+        )
+        print(
+            f"Gemini APIキーをメモリに読み込みました（fast={args.gemini_model} deep={args.gemini_deep_model}、値は非表示）",
+            flush=True,
+        )
+
+    jev = None
+    if args.enable_jev:
+        if not jev_key:
+            raise SystemExit(
+                "エラー: TYPESAFE_API_KEY が空です（--keys-stdin の3行目または環境変数で渡してください）"
+            )
+        jev = JevRouter(jev_key)
+        print("Jev ルーターON (api.typesafe.ai/v1/systemone、キー値は非表示)", flush=True)
 
     stop_event = threading.Event()
 
@@ -1641,6 +1884,7 @@ def main():
                 brain,
                 motion,
                 args.enable_vision,
+                jev,
             ),
             daemon=True,
         )

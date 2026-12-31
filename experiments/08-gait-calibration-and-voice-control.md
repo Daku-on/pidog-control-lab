@@ -124,5 +124,19 @@ SunFounder 公式 `preset_actions.py` / `actions_dictionary.py` をベースに�
 - **追加動作（全27種＋褒めしっぽ振り）**: `doze_off`（うとうと）、`feet_shake`（足ぶるぶる）、`sploot`（ごろん）、`attack`（威嚇）、`howling`（遠吠え、`min_V=8.35〜8.36V`）、`surprise`（びっくり）、`alert`（きょろきょろ）、`nod`（うなずく）、`shake_head`（首振り）、`think`（首かしげる）、`fluster`（あわあわ）。首だけの動作は脚を動かさず `.posture.json` も変更しません。
 - **首の `P6`（傾き）オフセット戻し**: 遠吠え後に犬から見て右へ傾いていたため確認したところ、首の物理修復後も `~/.config/pidog/pidog.conf` に旧 `head_servo_offset_list = [0, -20, 0]` が残っていたのが原因でした。`[0, 0, 0]` に更新し、正面でまっすぐ戻ることを目視確認しました。
 
+## 11. TypeSafe AI `Jev` × `gemini-4-carbon` 非同期ルーター
+
+文章を生成せず判断・確率だけを高速に返す **TypeSafe AI `Jev`**（`POST https://api.typesafe.ai/v1/systemone`, `jev-latest`）を [tacopi_companion.py](../tools/pi/tacopi_companion.py) の `--enable-jev` として組み込みました。
+
+1度の並列呼び出し（実測 **`0.14〜0.26s`**）で `route`（`action` / `vision` / `shiritori` / `fast_chat` / `deep_chat` / `ignore`）・`action`（全27種＋`none`）・`needs_vision`（`noul`）を判定します。
+
+- **単体分類テスト**: `「お座りしてー」→ action (1.00, 0.25s)`、`「量子もつれって何なん？」→ deep_chat (1.00, 0.22s)`、`「目の前に置いてるやつ何色？」→ vision (1.00, 0.20s)`、`「うーん」→ ignore (0.96, 0.21s)`。
+- **ノイズ抑制**: 実機で `「そう。」「そうです。」「はい。」「うん。」「って。」` などを `0.14〜0.26s` で無言スキップし、不要な LLM/TTS 呼び出しを大幅削減しました。
+- **並列・非同期の「考えながら回答」**:
+  - `deep_chat` 判定時は即座に **「うーん、ちょっとじっくり考えてみるわぁ。」＋ `think`（首かしげ）＋ シアン LED** を開始し、裏スレッドで `gemini-4-carbon`（フォールバック: `gemini-4-helium` → `gemini-4-hydrogen` → `gemini-3.5-flash-lite`）へ送信します。
+  - 実機計測（`「量子もつれって何？詳しく教えて。」`）: Scribe `0.61s` → Jev `0.18s` (`deep_chat 1.00`) → 先行フィラー再生 `4.02s` と並列して **`gemini-4-carbon` が `4.22s` で完了** → ほぼ無音ゼロで関西弁回答＋ `nod`（うなずき、`min_V=8.32V`, `throttled=0x0`）まで完走しました。
+- **Gemini モデル単体ベンチ（`thinkingLevel=low` / `flash-lite` は `minimal`）**: `gemini-3.5-flash-lite` `0.66s`、`gemini-4-helium` `2.95s`、`gemini-4-carbon` `4.54s`、`gemini-4-neon` `6.87s`（要大きめ `maxOutputTokens`）。
+- 安全停止（「止まれ」「ストップ」）は従来通りローカルルールで `0.00s` 即時処理します。
+
 ※ 実機で `get_battery_voltage()` が一瞬 `0.00V` を返す現象があったため、`tacopi_action.py` では `v > 1.0` のみ `min_V` に反映するように修正済みです（低電圧判定は3回中央値で継続）。
 ※ 室内の画像・音声・APIキー・1Password 参照・独自ボイスID・接続先情報はリポジトリに含めていません。
