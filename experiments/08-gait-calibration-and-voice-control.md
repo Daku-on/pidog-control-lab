@@ -94,5 +94,26 @@ Robot HAT 給電中（`throttled=0x0`）で、公式の `Trot`（`width=100mm, h
 - **応答速度改善**: `gemini-4-hydrogen` の 6s タイムアウトが頻発したため、モデル順序を `gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium`（`timeout=4s`）へ変更し、通常会話は **`0.6〜0.9s`**（フォールバック時も `1〜5s`）に短縮しました。
 - **画像認識（`--enable-vision`）**: 質問（「これ何色？」「何が写ってる？」など）を検知すると `ov5647` で `640×480` JPEG を一時ディレクトリへ撮影し、即削除して Gemini Vision へ渡します。実測内訳は **Scribe `0.52s` + 撮影 `1.26s`（`47.7KB`）+ Gemini Vision `1.90s` + TTS/ffmpeg `0.68s` = 合計 `4.36s`** で、音声から視覚認識・関西弁読み上げまで動作しました。
 
+## 9. ElevenLabs TTS の明瞭度改善と低レイテンシ化
+
+`eleven_flash_v2_5`（`mp3_44100_128` + `ffmpeg`）は速度重視のため日本語の輪郭がやや軽く感じられました。`output_format=pcm_48000`（`ffmpeg` 撤去）＋ `language_code="ja"` ＋ `stability=0.55` で全6モデルをベンチマークし、実機スピーカーで上位3モデルを聴き比べました。
+
+| モデル（`pcm_48000` / `ja`） | 単体ベンチ | 実機再生時のAPI時間 |
+| --- | ---: | ---: |
+| `eleven_flash_v2_5`（旧） | `0.37s` | `0.52s` |
+| `eleven_turbo_v2_5` | `0.35s` | `0.62s` |
+| **`eleven_v4_turbo`（採用）** | **`1.11s`** | **`0.70〜1.17s`（通常運用時）** |
+| `eleven_v4` | `1.22s` | — |
+| `eleven_v3` | `1.62s` | — |
+| `eleven_multilingual_v2` | `2.43s` | — |
+
+聴き比べでは `eleven_v4_turbo` が明瞭度・関西弁の抑揚とも圧倒的に好まれたため、以下の最適化とセットで採用しました（`429` などの混雑時は `eleven_turbo_v2_5` → `eleven_flash_v2_5` → OpenJTalk へ自動フォールバック）。
+
+- `pcm_48000` 直取得＋Python スライスによるステレオ変換・前後無音付与で **`ffmpeg` を撤去（`-0.35s`）**
+- VAD の無音確定待ちを `0.65s → 0.40s` に短縮（`-0.25s`）
+- Vision 撮影の `rpicam-still` 待機を `-t 600 → -t 200` に短縮（`-0.40s`）
+
+これにより体感速度を落とさずに発話の明瞭度と抑揚を大幅に向上できました。
+
 ※ 実機で `get_battery_voltage()` が一瞬 `0.00V` を返す現象があったため、`tacopi_action.py` では `v > 1.0` のみ `min_V` に反映するように修正済みです（低電圧判定は3回中央値で継続）。
 ※ 室内の画像・音声・APIキー・1Password 参照・独自ボイスID・接続先情報はリポジトリに含めていません。

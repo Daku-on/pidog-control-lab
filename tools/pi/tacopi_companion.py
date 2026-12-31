@@ -247,7 +247,7 @@ def capture_csi_jpeg_bytes(width=640, height=480, quality=80):
                 "rpicam-still",
                 "-n",
                 "-t",
-                "600",
+                "200",
                 "--width",
                 str(width),
                 "--height",
@@ -843,46 +843,80 @@ def get_spk_en_pin():
     return SPK_EN_PIN
 
 
+def mono_pcm_to_stereo_padded(pcm_bytes, rate=48000, lead_ms=150, tail_ms=200):
+    """48kHz S16_LE モノラルPCMを前後無音パディング付きステレオに変換する。"""
+    if len(pcm_bytes) % 2:
+        pcm_bytes = pcm_bytes[:-1]
+    lead = bytes(int(rate * lead_ms / 1000) * 4)
+    tail = bytes(int(rate * tail_ms / 1000) * 4)
+    body = bytearray(len(pcm_bytes) * 2)
+    body[0::4] = pcm_bytes[0::2]
+    body[1::4] = pcm_bytes[1::2]
+    body[2::4] = pcm_bytes[0::2]
+    body[3::4] = pcm_bytes[1::2]
+    return lead + bytes(body) + tail
+
+
 def elevenlabs_tts_play(
-    text, api_key, voice_id, model_id="eleven_flash_v2_5", session=None, cache=None
+    text,
+    api_key,
+    voice_id,
+    model_id="eleven_v4_turbo,eleven_turbo_v2_5,eleven_flash_v2_5",
+    session=None,
+    cache=None,
 ):
-    """ElevenLabs TTS で音声合成し、sndrpihifiberry スピーカーで再生する。"""
+    """ElevenLabs TTS (pcm_48000直取得・ffmpeg不要) で合成し、sndrpihifiberry で再生する。"""
     import requests
 
     t0 = monotonic()
     cached = cache.get(text) if cache is not None else None
+    used_model = "cache"
     if cached is not None:
-        audio_bytes = cached
+        stereo_bytes = cached
         t_api = 0.0
     else:
         url = (
             f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
-            "?output_format=mp3_44100_128"
+            "?output_format=pcm_48000"
         )
         post = session.post if session is not None else requests.post
-        resp = post(
-            url,
-            headers={
-                "xi-api-key": api_key,
-                "Content-Type": "application/json",
-            },
-            json={
-                "text": text,
-                "model_id": model_id,
-                "voice_settings": {
-                    "stability": 0.5,
-                    "similarity_boost": 0.75,
-                },
-            },
-            timeout=15,
-        )
-        if resp.status_code != 200:
-            detail = resp.text[:200].replace("\n", " ")
-            raise RuntimeError(f"TTS HTTP {resp.status_code}: {detail}")
-        audio_bytes = resp.content
+        models = [m.strip() for m in model_id.split(",") if m.strip()]
+        last_exc = None
+        pcm_bytes = None
+        for mid in models:
+            try:
+                resp = post(
+                    url,
+                    headers={
+                        "xi-api-key": api_key,
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "text": text,
+                        "model_id": mid,
+                        "language_code": "ja",
+                        "voice_settings": {
+                            "stability": 0.55,
+                            "similarity_boost": 0.75,
+                        },
+                    },
+                    timeout=15,
+                )
+                if resp.status_code != 200:
+                    detail = resp.text[:200].replace("\n", " ")
+                    raise RuntimeError(f"{mid} HTTP {resp.status_code}: {detail}")
+                pcm_bytes = resp.content
+                used_model = mid
+                break
+            except Exception as exc:
+                last_exc = exc
+                print(f"TTS試行失敗 ({exc})", flush=True)
+        if pcm_bytes is None:
+            raise last_exc or RuntimeError("TTS failed")
         t_api = monotonic() - t0
-        if cache is not None and len(text) <= 20 and len(cache) < 16:
-            cache[text] = audio_bytes
+        stereo_bytes = mono_pcm_to_stereo_padded(pcm_bytes)
+        if cache is not None and len(text) <= 20 and len(cache) < 12:
+            cache[text] = stereo_bytes
 
     lock_path = ROOT / ".speech.lock"
     with lock_path.open("a") as lock_f:
@@ -894,32 +928,9 @@ def elevenlabs_tts_play(
                 check=False,
             )
             sleep(2)
-        with tempfile.TemporaryDirectory() as tmp:
-            mp3_path = Path(tmp) / "tts.mp3"
-            wav_path = Path(tmp) / "tts.wav"
-            mp3_path.write_bytes(audio_bytes)
-            t1 = monotonic()
-            subprocess.run(
-                [
-                    "ffmpeg",
-                    "-nostdin",
-                    "-v",
-                    "error",
-                    "-y",
-                    "-i",
-                    str(mp3_path),
-                    "-ac",
-                    "2",
-                    "-ar",
-                    "48000",
-                    "-af",
-                    "adelay=150|150,apad=pad_dur=0.2",
-                    str(wav_path),
-                ],
-                check=True,
-                timeout=15,
-            )
-            t_ff = monotonic() - t1
+        with tempfile.NamedTemporaryFile(suffix=".pcm") as f:
+            f.write(stereo_bytes)
+            f.flush()
             t2 = monotonic()
             spk_pin = get_spk_en_pin()
             subprocess.run(["pinctrl", "set", spk_pin, "op", "dh"], check=True)
@@ -930,7 +941,13 @@ def elevenlabs_tts_play(
                         "-q",
                         "-D",
                         "plughw:CARD=sndrpihifiberry,DEV=0",
-                        str(wav_path),
+                        "-f",
+                        "S16_LE",
+                        "-c",
+                        "2",
+                        "-r",
+                        "48000",
+                        f.name,
                     ],
                     check=True,
                     timeout=30,
@@ -939,7 +956,7 @@ def elevenlabs_tts_play(
                 subprocess.run(["pinctrl", "set", spk_pin, "op", "dl"], check=False)
             t_play = monotonic() - t2
     print(
-        f"TTS再生完了 (api={t_api:.2f}s ff={t_ff:.2f}s play={t_play:.2f}s)",
+        f"TTS再生完了 (model={used_model} api={t_api:.2f}s play={t_play:.2f}s)",
         flush=True,
     )
 
@@ -953,7 +970,7 @@ class Reactor:
         tts_mode="jtalk",
         elevenlabs_key=None,
         voice_id="JBFqnCBsd6RMkjVDRZzb",
-        tts_model="eleven_flash_v2_5",
+        tts_model="eleven_v4_turbo,eleven_turbo_v2_5,eleven_flash_v2_5",
     ):
         self.use_wag = use_wag
         self.use_say = use_say
@@ -1307,7 +1324,7 @@ def voice_loop_scribe(
                     silent_hits += 1
                 else:
                     silent_hits = 0
-                if silent_hits >= 13 or len(recording) >= max_chunks:
+                if silent_hits >= 8 or len(recording) >= max_chunks:
                     dur = len(recording) * 0.05
                     pcm = b"".join(recording)
                     in_speech = False
@@ -1458,7 +1475,7 @@ def main():
         default="gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-4-hydrogen,gemini-helium",
     )
     p.add_argument("--tts", choices=("jtalk", "elevenlabs"), default="jtalk")
-    p.add_argument("--tts-model", default="eleven_flash_v2_5")
+    p.add_argument("--tts-model", default="eleven_v4_turbo,eleven_turbo_v2_5,eleven_flash_v2_5")
     p.add_argument("--voice-id", default="JBFqnCBsd6RMkjVDRZzb")
     p.add_argument("--scribe-model", default="scribe_v3")
     p.add_argument("--vad-min-rms", type=float, default=450.0)
