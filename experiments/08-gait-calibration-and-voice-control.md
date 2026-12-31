@@ -138,5 +138,18 @@ SunFounder 公式 `preset_actions.py` / `actions_dictionary.py` をベースに�
 - **Gemini モデル単体ベンチ（`thinkingLevel=low` / `flash-lite` は `minimal`）**: `gemini-3.5-flash-lite` `0.66s`、`gemini-4-helium` `2.95s`、`gemini-4-carbon` `4.54s`、`gemini-4-neon` `6.87s`（要大きめ `maxOutputTokens`）。
 - 安全停止（「止まれ」「ストップ」）は従来通りローカルルールで `0.00s` 即時処理します。
 
+## 12. 姿勢安定ゲート（`wait_settled`）と再起動直後の `unknown` ガード
+
+再起動直後（`.posture.json` が別 boot ID で `prev_mode=unknown`）に伏せ状態から「お手」を実行したところ、`unknown` を立位扱いして1脚ずつ `stand` へ飛ばした直後に `sit → paw` へ連続移行し、転倒しました。全体の安全性を上げるため、[tacopi_action.py](../tools/pi/tacopi_action.py) と [tacopi_companion.py](../tools/pi/tacopi_companion.py) を次のように改善しました。
+
+- **再起動・中断直後（`prev_mode=unknown / moving`）のガード**:
+  - `お手`・`前進`・`筋トレ` などの動作要求は実行せず、`RESULT=need_posture` を返して「まだ姿勢がわからへんから、先に『伏せ』か『お座り』か『立って』って教えてな。」と案内。
+  - `lie` / `sit` / `stand` のみ、`stand` を経由せず要求された姿勢へ直接ゆっくり（`0.30〜0.32s/脚`）揃え、`wait_settled()` 後に状態を保存。
+- **全姿勢遷移に IMU 静止確認（`wait_settled`）を追加**:
+  - `lie ↔ sit ↔ stand`・`trick → sit`・`walk exit → stand` の各境界で、`SH3001` の10サンプルバーストが `pstdev <= 0.8°` かつ `max-min <= 2.5°` で2回連続収束するまで（最低 `0.55s`、最大 `4.0s`）待機してから次動作を開始。途中で転倒・範囲外加速度を検出したら即停止。
+- **移行フレーム数の延長**: `lie ↔ sit ↔ stand` と `push_up → lie` を `72 → 96` フレーム（`dt=0.026s`、約 `2.5s`）、芸終了後の `sit` 復帰を `36 → 48` フレームへ延長。
+- **コンパニオンの案内再生待ち**: `RESULT=need_posture` / `obstacle` / `stopped` / `voltage_low` / `error` の案内を発話する前に、先行セリフの再生完了を最大 `5s` 待ってから読み上げるように修正。
+
+※ 実機での「伏せ → お手」再試行は次回確認予定です。
 ※ 実機で `get_battery_voltage()` が一瞬 `0.00V` を返す現象があったため、`tacopi_action.py` では `v > 1.0` のみ `min_V` に反映するように修正済みです（低電圧判定は3回中央値で継続）。
 ※ 室内の画像・音声・APIキー・1Password 参照・独自ボイスID・接続先情報はリポジトリに含めていません。

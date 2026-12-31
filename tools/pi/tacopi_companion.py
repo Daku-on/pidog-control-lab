@@ -488,10 +488,21 @@ class MotionController:
                     self.active_action = None
         if self.stop_event.is_set():
             return
+        if result_line.startswith(("RESULT=obstacle", "RESULT=stopped", "RESULT=need_posture", "RESULT=voltage_low", "RESULT=error")):
+            wait_until = monotonic() + 5.0
+            while self.reactor.is_speaking() and monotonic() < wait_until and not self.stop_event.is_set():
+                sleep(0.1)
         if result_line.startswith("RESULT=obstacle"):
             self.reactor.voice_event("(障害物)", "前に何かあったから、止まったで。", "VOICE_WARN", False)
         elif result_line.startswith("RESULT=stopped"):
             self.reactor.voice_event("(停止)", "止まったで。", "VOICE_WARN", False)
+        elif result_line.startswith("RESULT=need_posture"):
+            self.reactor.voice_event(
+                "(姿勢確認)",
+                "まだ姿勢がわからへんから、先に『伏せ』か『お座り』か『立って』って教えてな。",
+                "VOICE_WARN",
+                False,
+            )
         elif result_line.startswith("RESULT=voltage_low"):
             self.reactor.voice_event("(電圧)", "電池が減ってきたから、動かれへんねん。", "VOICE_WARN", False)
         elif result_line.startswith("RESULT=error"):

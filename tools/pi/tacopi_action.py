@@ -9,6 +9,7 @@ import json
 from math import ceil, cos, hypot, pi
 import signal
 import subprocess
+from statistics import pstdev
 import sys
 from time import monotonic, sleep
 
@@ -360,7 +361,11 @@ def main():
             )
             return
 
-        if prev_mode not in ("sitting", "lying"):
+        if args.action not in ("stand", "sit", "lie") and prev_mode in ("unknown", "moving"):
+            print(f"RESULT=need_posture prev_mode={prev_mode}", flush=True)
+            return
+
+        if prev_mode not in ("sitting", "lying", "unknown", "moving"):
             check_pose(allow_bounce=False, check_tilt=True)
 
         if use_sonar:
@@ -386,6 +391,48 @@ def main():
             check_power()
             sleep(0.08)
 
+        def wait_settled(label, min_wait=0.55, max_wait=4.0, check_tilt=False):
+            sleep(min_wait)
+            deadline = monotonic() + max(0.5, max_wait - min_wait)
+            calm = 0
+            last_pose = None
+            while monotonic() < deadline:
+                if stop_requested:
+                    raise w.Halt("停止指示")
+                check_power()
+                rolls = []
+                pitches = []
+                for _ in range(10):
+                    raw = rig.raw()
+                    norm = hypot(*raw)
+                    r, p_ = w.control.inclination(*raw)
+                    if not (8000 < norm < 48000) or (check_tilt and raw[0] >= 0):
+                        raise w.Halt(f"{label}: 異常/転倒 norm={norm:.0f} pose=({r:+.1f},{p_:+.1f})")
+                    if check_tilt:
+                        er = w.control.REFERENCE[0] - r
+                        ep = w.control.REFERENCE[1] - p_
+                        if abs(er) > FALL_DEG or abs(ep) > FALL_DEG:
+                            raise w.Halt(f"{label}: 傾き大 pose=({r:+.1f},{p_:+.1f})")
+                    rolls.append(r)
+                    pitches.append(p_)
+                    sleep(0.015)
+                last_pose = (rolls[-1], pitches[-1])
+                sr, sp = pstdev(rolls), pstdev(pitches)
+                rr = max(rolls) - min(rolls)
+                rp = max(pitches) - min(pitches)
+                if sr <= 0.8 and sp <= 0.8 and rr <= 2.5 and rp <= 2.5:
+                    calm += 1
+                    if calm >= 2:
+                        print(
+                            f"settled {label}: pose=({last_pose[0]:+.1f},{last_pose[1]:+.1f}) std=({sr:.2f},{sp:.2f})",
+                            flush=True,
+                        )
+                        return last_pose
+                else:
+                    calm = 0
+            print(f"settled_timeout {label}: last={last_pose}", flush=True)
+            return last_pose
+
         def transition(a, b, n, dt=0.025, check_tilt=True, allow_abort=False):
             last = a
             for j in range(1, n + 1):
@@ -407,6 +454,40 @@ def main():
             "sit",
             *(a for a in TRICK_ACTIONS if a not in ("push_up", "attack")),
         )
+        if prev_mode in ("unknown", "moving"):
+            # 再起動・中断直後は要求された姿勢（伏せ/お座り/立位）だけへゆっくり直接揃えて静止確認する
+            if args.action == "lie":
+                for s, ang in zip(servos, LIE_ANGLES):
+                    s.angle(ang)
+                    check_power()
+                    sleep(0.30)
+                wait_settled("init_lie", check_tilt=False)
+                save_mode(boot, "lying")
+                th1, _ = read_throttled()
+                print(f"RESULT=completed action=lie min_V={min_v:.2f} {th1}", flush=True)
+                return
+            if args.action == "sit":
+                for s, ang in zip(servos, SIT_ANGLES):
+                    s.angle(ang)
+                    check_power()
+                    sleep(0.30)
+                wait_settled("init_sit", check_tilt=False)
+                save_mode(boot, "sitting")
+                th1, _ = read_throttled()
+                print(f"RESULT=completed action=sit min_V={min_v:.2f} {th1}", flush=True)
+                return
+            # stand
+            for s, ang in zip(servos, stand):
+                s.angle(ang)
+                check_power()
+                sleep(0.32)
+            wait_settled("init_stand", check_tilt=True)
+            ep = check_pose(allow_bounce=False, check_tilt=True)
+            if max(abs(ep[2]), abs(ep[3])) <= 8.0:
+                save_mode(boot, "standing")
+            print(f"RESULT=completed action=stand min_V={min_v:.2f}", flush=True)
+            return
+
         if prev_mode == "sitting":
             if sit_like or args.action == "lie":
                 for s, ang in zip(servos, SIT_ANGLES):
@@ -414,8 +495,8 @@ def main():
                     check_power()
                     sleep(0.06)
             else:
-                transition(SIT_ANGLES, stand, 72, dt=0.026, check_tilt=False)
-                sleep(0.4)
+                transition(SIT_ANGLES, stand, 96, dt=0.026, check_tilt=False)
+                wait_settled("after_sit_to_stand", check_tilt=True)
         elif prev_mode == "lying":
             if args.action == "lie":
                 for s, ang in zip(servos, LIE_ANGLES):
@@ -423,17 +504,17 @@ def main():
                     check_power()
                     sleep(0.06)
             else:
-                transition(LIE_ANGLES, SIT_ANGLES, 72, dt=0.028, check_tilt=False)
-                sleep(0.4)
+                transition(LIE_ANGLES, SIT_ANGLES, 96, dt=0.026, check_tilt=False)
+                wait_settled("after_lie_to_sit", check_tilt=False)
                 if not sit_like:
-                    transition(SIT_ANGLES, stand, 72, dt=0.026, check_tilt=False)
-                    sleep(0.4)
+                    transition(SIT_ANGLES, stand, 96, dt=0.026, check_tilt=False)
+                    wait_settled("after_sit_to_stand", check_tilt=True)
         else:
             for s, ang in zip(servos, stand):
                 s.angle(ang)
                 check_power()
                 sleep(0.16)
-            sleep(0.3)
+            wait_settled("after_stand_align", check_tilt=True)
 
         if args.action == "stand":
             ep = check_pose(allow_bounce=False, check_tilt=True)
@@ -444,8 +525,8 @@ def main():
 
         if args.action == "sit":
             if prev_mode not in ("sitting", "lying"):
-                transition(stand, SIT_ANGLES, 72, dt=0.026, check_tilt=False)
-                sleep(0.4)
+                transition(stand, SIT_ANGLES, 96, dt=0.026, check_tilt=False)
+                wait_settled("after_stand_to_sit", check_tilt=False)
             save_mode(boot, "sitting")
             th1, _ = read_throttled()
             print(f"RESULT=completed action=sit min_V={min_v:.2f} {th1}", flush=True)
@@ -454,8 +535,8 @@ def main():
         if args.action == "lie":
             start_pose = SIT_ANGLES if prev_mode == "sitting" else stand
             if prev_mode != "lying":
-                transition(start_pose, LIE_ANGLES, 72, dt=0.026, check_tilt=False)
-                sleep(0.4)
+                transition(start_pose, LIE_ANGLES, 96, dt=0.026, check_tilt=False)
+                wait_settled("after_to_lie", check_tilt=False)
             save_mode(boot, "lying")
             th1, _ = read_throttled()
             print(f"RESULT=completed action=lie min_V={min_v:.2f} {th1}", flush=True)
@@ -471,8 +552,8 @@ def main():
                     cur = transition(cur, PUSH_UP_A, 38, dt=0.024, check_tilt=False, allow_abort=True)
                 sleep(0.25)
                 # 公式 examples と同様に push_up 後は先に lie（伏せ）へ下ろして安全に終える
-                transition(cur, LIE_ANGLES, 72, dt=0.025, check_tilt=False)
-                sleep(0.35)
+                transition(cur, LIE_ANGLES, 96, dt=0.026, check_tilt=False)
+                wait_settled("after_pushup_lie", check_tilt=False)
                 save_mode(boot, "lying")
                 th1, _ = read_throttled()
                 print(
@@ -545,8 +626,8 @@ def main():
                 return
 
             if prev_mode not in ("sitting", "lying"):
-                transition(stand, SIT_ANGLES, 72, dt=0.026, check_tilt=False)
-                sleep(0.35)
+                transition(stand, SIT_ANGLES, 96, dt=0.026, check_tilt=False)
+                wait_settled("after_stand_to_sit", check_tilt=False)
             cur = SIT_ANGLES
             try:
                 if args.action in ("paw", "okawari"):
@@ -645,8 +726,8 @@ def main():
                     sleep(0.85)
                     for hs, ang in zip(h_servos, h_zero):
                         hs.angle(ang)
-                transition(cur, SIT_ANGLES, 36, dt=0.024, check_tilt=False)
-                sleep(0.25)
+                transition(cur, SIT_ANGLES, 48, dt=0.025, check_tilt=False)
+                wait_settled("after_trick_sit", check_tilt=False)
                 save_mode(boot, "sitting")
                 th1, _ = read_throttled()
                 print(
@@ -700,7 +781,7 @@ def main():
         if reason == "completed" or "前方障害物" in reason or reason == "停止指示":
             try:
                 transition(last_row, stand, 72, dt=0.024, check_tilt=True)
-                sleep(0.5)
+                wait_settled("after_walk_exit", check_tilt=True)
                 ep = check_pose(allow_bounce=False, check_tilt=True)
                 if max(abs(ep[2]), abs(ep[3])) <= 8.0:
                     save_mode(boot, "standing")
