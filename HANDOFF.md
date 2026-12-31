@@ -39,7 +39,7 @@ python3 -m experiments.replay
 
 - Raspberry Pi 4 Model B、PiDog Standard V1、`robot_hat_v5x`（`spk_en = GPIO 12`、`tacopi-say` と `tacopi_companion.py` は `robot_hat.__device__.spk_en` を自動検出）、Raspberry Pi OS 64-bit Trixie。実機は Python 3.13.5、pidog 1.4.0、robot_hat 2.5.8、smbus2 0.4.3。
 - 実機の `~/pidog-lab` に [姿勢計算](src/tacopi_posture.py)、[歩行](src/tacopi_walk.py)、[自律歩行](src/tacopi_patrol.py) に加え、[高速歩行](tools/pi/tacopi_fast_walk.py)、[対角校正](tools/pi/tacopi_cal_legs.py)、[音声動作ランナー](tools/pi/tacopi_action.py)、[コンパニオン](tools/pi/tacopi_companion.py) を配置。実機側の `tacopi_posture.py` は 12/31 校正後の `DOWN_MM = (0.0, 3.25, 3.25, 0.0)` に更新済み（公開版 `src/` はテスト整合のため旧値）。起動時の自動歩行はありません。
-- 犬から見て左前 P2・P3、右前 P7・P8、左後 P0・P1、右後 P10・P11。足先の初期補正は左前を2mm、右後を1.5mm下げる設定。P9はしっぽ。首はP4が左右、P6が傾き、P5が上下。P6の合計補正は−41°で、既存の−20°と追加分−21°を二重に加えないこと。
+- 犬から見て左前 P2・P3、右前 P7・P8、左後 P0・P1、右後 P10・P11。足先の初期補正は実機の 12/31 校正後で `(0.0, 3.25, 3.25, 0.0)`。P9はしっぽ。首はP4が左右、P6が傾き、P5が上下。首の物理修復に伴い、実機の `~/.config/pidog/pidog.conf` の `head_servo_offset_list` は **`[0, 0, 0]`** に更新済み（旧 `-20°`／`-41°` の二重適用に注意）。
 - SH3001 の読み値は左右−4.31°、前後＋0.55°が目視でまっすぐだったときの基準。姿勢制御の許容幅は各±1.2°、通常の歩行開始は各±2.5°以内です。この個体の数値を別の機体にそのまま適用しないでください。
 - [10周期の試行関数](experiments/ten_cycles.py) は当時の一時コードを記録用に整理したものです。通常の歩行は1〜2周期、自律歩行は最大3周期。実機で異なるディレクトリのコピーを同時使用すると、状態や排他制御を共有できません。
 

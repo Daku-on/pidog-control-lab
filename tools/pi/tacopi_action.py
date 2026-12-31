@@ -37,6 +37,55 @@ HIGH_FIVE_SEQ = (
     [30.0, 60.0, 70.0, -50.0, 80.0, -45.0, -80.0, 38.0],  # clap down
     [30.0, 60.0, -40.0, 30.0, 80.0, -45.0, -80.0, 38.0],  # withdraw
 )
+BEG_R_UP = [30.0, 60.0, 50.0, 30.0, 80.0, -45.0, -80.0, 38.0]  # FR high (FL planted)
+BEG_R_WAVE = [30.0, 60.0, 70.0, -50.0, 80.0, -45.0, -80.0, 38.0]
+BEG_L_UP = [-50.0, -30.0, -30.0, -60.0, 80.0, -38.0, -80.0, 45.0]  # FL high (FR planted)
+BEG_L_WAVE = [-70.0, 50.0, -30.0, -60.0, 80.0, -38.0, -80.0, 45.0]
+LIE_ANGLES = [45.0, -45.0, -45.0, 45.0, 45.0, -45.0, -45.0, 45.0]
+STRETCH_A = [-80.0, 70.0, 80.0, -70.0, -20.0, 64.0, 20.0, -64.0]
+STRETCH_B = [-65.0, 70.0, 65.0, -70.0, -20.0, 64.0, 20.0, -64.0]
+MID_TO_SIT = [40.0, 35.0, -40.0, -35.0, 60.0, 5.0, -60.0, -5.0]
+PUSH_UP_A = [85.0, -30.0, -85.0, 30.0, 80.0, 70.0, -80.0, -70.0]  # official down (from stand)
+PUSH_UP_B = [45.0, 35.0, -45.0, -35.0, 80.0, 70.0, -80.0, -70.0]  # official up
+SCRATCH_A = [30.0, 60.0, 50.0, 50.0, 80.0, -45.0, -80.0, 38.0]
+SCRATCH_B = [30.0, 60.0, 40.0, 40.0, 80.0, -45.0, -80.0, 38.0]
+TWIST_1 = [-80.0, 70.0, 80.0, -70.0, -20.0, 64.0, 20.0, -64.0]
+TWIST_2 = [-70.0, 50.0, 80.0, -85.0, 10.0, 20.0, 20.0, -64.0]
+TWIST_3 = [-80.0, 85.0, 70.0, -50.0, -20.0, 64.0, -10.0, -20.0]
+LICK_A = [30.0, 45.0, 70.0, -32.0, 80.0, -55.0, -80.0, 45.0]
+LICK_B = [30.0, 45.0, 66.0, -36.0, 80.0, -55.0, -80.0, 45.0]
+SPLOOT_ANGLES = [-60.0, 60.0, 60.0, -60.0, 45.0, -45.0, -45.0, 45.0]
+SURPRISE_UP = [30.0, 80.0, -30.0, -80.0, 85.0, -45.0, -85.0, 45.0]
+TRICK_ACTIONS = (
+    "paw", "okawari", "high_five", "beg", "stretch", "push_up",
+    "scratch", "twist", "lick_hand", "feet_shake", "doze_off", "sploot",
+    "attack", "howling", "surprise",
+)
+HEAD_ACTIONS = ("nod", "shake_head", "think", "fluster", "alert")
+HEAD_PINS = (4, 6, 5)  # yaw, roll, pitch
+
+
+def read_head_offsets():
+    conf = w.Path.home() / ".config" / "pidog" / "pidog.conf"
+    if conf.exists():
+        for line in conf.read_text(errors="ignore").splitlines():
+            if line.strip().startswith("head_servo_offset_list"):
+                try:
+                    raw = line.split("=", 1)[1].strip()
+                    vals = json.loads(raw)
+                    if isinstance(vals, list) and len(vals) == 3:
+                        return [float(x) for x in vals]
+                except Exception:
+                    pass
+    return [0.0, 0.0, 0.0]
+
+
+def clamp_head(yaw, roll, pitch, offsets):
+    return [
+        max(-75.0, min(75.0, yaw + offsets[0])),
+        max(-75.0, min(75.0, roll + offsets[1])),
+        max(-75.0, min(75.0, pitch + offsets[2])),
+    ]
 
 
 def read_throttled():
@@ -125,9 +174,9 @@ def main():
             "right",
             "stand",
             "sit",
-            "paw",
-            "okawari",
-            "high_five",
+            "lie",
+            *TRICK_ACTIONS,
+            *HEAD_ACTIONS,
             "dry-run",
         ),
     )
@@ -254,7 +303,64 @@ def main():
             print(f"RESULT=voltage_low pre_V={pre_v:.2f}", flush=True)
             raise w.Halt(f"開始電圧不足 {pre_v:.2f}V")
 
-        if prev_mode != "sitting":
+        if args.action in HEAD_ACTIONS:
+            from robot_hat import Servo
+
+            offsets = read_head_offsets()
+            h_servos = []
+            for pin in HEAD_PINS:
+                h_servos.append(Servo(pin))
+                check_power()
+                sleep(0.05)
+
+            def h_move(a, b, n=18, dt=0.022):
+                a_c = clamp_head(*a, offsets)
+                b_c = clamp_head(*b, offsets)
+                for j in range(1, n + 1):
+                    if stop_requested:
+                        return b
+                    t0 = monotonic()
+                    f = (1 - cos(pi * j / n)) / 2
+                    for hs, x, y in zip(h_servos, a_c, b_c):
+                        hs.angle(x + f * (y - x))
+                    if j % 6 == 0 or j == n:
+                        check_power()
+                    sleep(max(0.0, dt - (monotonic() - t0)))
+                return b
+
+            cur_h = [0.0, 0.0, 0.0]
+            if args.action == "nod":
+                for _ in range(3):
+                    cur_h = h_move(cur_h, [0.0, 0.0, 14.0], 12, 0.020)
+                    cur_h = h_move(cur_h, [0.0, 0.0, -18.0], 14, 0.020)
+            elif args.action == "shake_head":
+                for _ in range(3):
+                    cur_h = h_move(cur_h, [-26.0, 0.0, 0.0], 14, 0.020)
+                    cur_h = h_move(cur_h, [26.0, 0.0, 0.0], 16, 0.020)
+            elif args.action == "think":
+                cur_h = h_move(cur_h, [18.0, -18.0, 12.0], 22, 0.022)
+                sleep(1.2)
+                cur_h = h_move(cur_h, [-18.0, 18.0, 12.0], 28, 0.022)
+                sleep(0.9)
+            elif args.action == "fluster":
+                for _ in range(5):
+                    cur_h = h_move(cur_h, [-14.0, 0.0, 0.0], 8, 0.018)
+                    cur_h = h_move(cur_h, [14.0, 0.0, 0.0], 8, 0.018)
+            elif args.action == "alert":
+                cur_h = h_move(cur_h, [0.0, 0.0, 12.0], 18, 0.022)
+                cur_h = h_move(cur_h, [28.0, 0.0, 6.0], 20, 0.020)
+                sleep(0.75)
+                cur_h = h_move(cur_h, [-28.0, 0.0, 6.0], 26, 0.020)
+                sleep(0.75)
+            h_move(cur_h, [0.0, 0.0, 0.0], 18, 0.022)
+            th1, _ = read_throttled()
+            print(
+                f"RESULT=completed action={args.action} min_V={min_v:.2f}V head_off={offsets} {th1}",
+                flush=True,
+            )
+            return
+
+        if prev_mode not in ("sitting", "lying"):
             check_pose(allow_bounce=False, check_tilt=True)
 
         if use_sonar:
@@ -266,6 +372,9 @@ def main():
 
         if args.action == "sit" and prev_mode == "sitting":
             print("RESULT=already_sitting", flush=True)
+            return
+        if args.action == "lie" and prev_mode == "lying":
+            print("RESULT=already_lying", flush=True)
             return
 
         from robot_hat import Servo
@@ -294,8 +403,12 @@ def main():
                 sleep(max(0.0, dt - (monotonic() - t0)))
             return last
 
+        sit_like = args.action in (
+            "sit",
+            *(a for a in TRICK_ACTIONS if a not in ("push_up", "attack")),
+        )
         if prev_mode == "sitting":
-            if args.action in ("sit", "paw", "okawari", "high_five"):
+            if sit_like or args.action == "lie":
                 for s, ang in zip(servos, SIT_ANGLES):
                     s.angle(ang)
                     check_power()
@@ -303,6 +416,18 @@ def main():
             else:
                 transition(SIT_ANGLES, stand, 72, dt=0.026, check_tilt=False)
                 sleep(0.4)
+        elif prev_mode == "lying":
+            if args.action == "lie":
+                for s, ang in zip(servos, LIE_ANGLES):
+                    s.angle(ang)
+                    check_power()
+                    sleep(0.06)
+            else:
+                transition(LIE_ANGLES, SIT_ANGLES, 72, dt=0.028, check_tilt=False)
+                sleep(0.4)
+                if not sit_like:
+                    transition(SIT_ANGLES, stand, 72, dt=0.026, check_tilt=False)
+                    sleep(0.4)
         else:
             for s, ang in zip(servos, stand):
                 s.angle(ang)
@@ -318,7 +443,7 @@ def main():
             return
 
         if args.action == "sit":
-            if prev_mode != "sitting":
+            if prev_mode not in ("sitting", "lying"):
                 transition(stand, SIT_ANGLES, 72, dt=0.026, check_tilt=False)
                 sleep(0.4)
             save_mode(boot, "sitting")
@@ -326,8 +451,100 @@ def main():
             print(f"RESULT=completed action=sit min_V={min_v:.2f} {th1}", flush=True)
             return
 
-        if args.action in ("paw", "okawari", "high_five"):
-            if prev_mode != "sitting":
+        if args.action == "lie":
+            start_pose = SIT_ANGLES if prev_mode == "sitting" else stand
+            if prev_mode != "lying":
+                transition(start_pose, LIE_ANGLES, 72, dt=0.026, check_tilt=False)
+                sleep(0.4)
+            save_mode(boot, "lying")
+            th1, _ = read_throttled()
+            print(f"RESULT=completed action=lie min_V={min_v:.2f} {th1}", flush=True)
+            return
+
+        if args.action == "push_up":
+            cur = stand
+            try:
+                cur = transition(cur, PUSH_UP_A, 72, dt=0.025, check_tilt=False, allow_abort=True)
+                sleep(0.2)
+                for _ in range(3):
+                    cur = transition(cur, PUSH_UP_B, 38, dt=0.024, check_tilt=False, allow_abort=True)
+                    cur = transition(cur, PUSH_UP_A, 38, dt=0.024, check_tilt=False, allow_abort=True)
+                sleep(0.25)
+                # 公式 examples と同様に push_up 後は先に lie（伏せ）へ下ろして安全に終える
+                transition(cur, LIE_ANGLES, 72, dt=0.025, check_tilt=False)
+                sleep(0.35)
+                save_mode(boot, "lying")
+                th1, _ = read_throttled()
+                print(
+                    f"RESULT=completed action=push_up min_V={min_v:.2f}V {th1}",
+                    flush=True,
+                )
+            except w.Halt as exc:
+                if str(exc) == "停止指示":
+                    transition(cur, LIE_ANGLES, 72, dt=0.025, check_tilt=False)
+                    save_mode(boot, "lying")
+                    print(f"RESULT=stopped action=push_up min_V={min_v:.2f}V", flush=True)
+                else:
+                    raise
+            return
+
+        if args.action == "attack":
+            attack_pose = w.validate(w.angles([[-20, 90], [-20, 90], [0, 90], [0, 90]]), 88)
+            cur = stand
+            try:
+                cur = transition(cur, attack_pose, 42, dt=0.022, check_tilt=False, allow_abort=True)
+                sleep(1.1)
+                transition(cur, stand, 48, dt=0.024, check_tilt=False)
+                sleep(0.3)
+                save_mode(boot, "standing")
+                th1, _ = read_throttled()
+                print(f"RESULT=completed action=attack min_V={min_v:.2f}V {th1}", flush=True)
+            except w.Halt as exc:
+                if str(exc) == "停止指示":
+                    transition(cur, stand, 48, dt=0.024, check_tilt=False)
+                    save_mode(boot, "standing")
+                    print(f"RESULT=stopped action=attack min_V={min_v:.2f}V", flush=True)
+                else:
+                    raise
+            return
+
+        if args.action in TRICK_ACTIONS:
+            if args.action in ("doze_off", "sploot"):
+                cur = LIE_ANGLES if prev_mode == "lying" else SIT_ANGLES
+                if prev_mode != "lying":
+                    cur = transition(
+                        SIT_ANGLES if prev_mode == "sitting" else stand,
+                        LIE_ANGLES,
+                        72,
+                        dt=0.026,
+                        check_tilt=False,
+                    )
+                    sleep(0.3)
+                if args.action == "sploot":
+                    cur = transition(cur, SPLOOT_ANGLES, 54, dt=0.024, check_tilt=False, allow_abort=True)
+                    sleep(1.8)
+                    transition(cur, LIE_ANGLES, 54, dt=0.024, check_tilt=False)
+                else:
+                    for _ in range(3):
+                        for i in range(0, 21, 5):
+                            af = -30 + i
+                            ab = 45 - i
+                            nxt = [45.0, float(af), -45.0, float(-af), 45.0, float(-ab), -45.0, float(ab)]
+                            cur = transition(cur, nxt, 10, dt=0.026, check_tilt=False, allow_abort=True)
+                        sleep(0.25)
+                        for i in range(20, -1, -5):
+                            af = -30 + i
+                            ab = 45 - i
+                            nxt = [45.0, float(af), -45.0, float(-af), 45.0, float(-ab), -45.0, float(ab)]
+                            cur = transition(cur, nxt, 10, dt=0.026, check_tilt=False, allow_abort=True)
+                        sleep(0.25)
+                    transition(cur, LIE_ANGLES, 24, dt=0.026, check_tilt=False)
+                save_mode(boot, "lying")
+                th1, _ = read_throttled()
+                print(f"RESULT=completed action={args.action} min_V={min_v:.2f}V {th1}", flush=True)
+                return
+
+            if prev_mode not in ("sitting", "lying"):
                 transition(stand, SIT_ANGLES, 72, dt=0.026, check_tilt=False)
                 sleep(0.35)
             cur = SIT_ANGLES
@@ -341,13 +558,93 @@ def main():
                         cur = transition(cur, sb, 10, dt=0.020, check_tilt=False, allow_abort=True)
                     sleep(0.2)
                     cur = transition(cur, wd, 24, dt=0.022, check_tilt=False, allow_abort=True)
-                else:
+                elif args.action == "high_five":
                     up, down, wd = HIGH_FIVE_SEQ
                     cur = transition(cur, up, 36, dt=0.022, check_tilt=False, allow_abort=True)
                     sleep(0.1)
                     cur = transition(cur, down, 18, dt=0.020, check_tilt=False, allow_abort=True)
                     sleep(0.55)
                     cur = transition(cur, wd, 28, dt=0.022, check_tilt=False, allow_abort=True)
+                elif args.action == "beg":
+                    # 両前足同時上げは前重心で伏せになるため、3本接地を保つ左右交互ハイタッチにする
+                    for _ in range(2):
+                        for up, wave in ((BEG_R_UP, BEG_R_WAVE), (BEG_L_UP, BEG_L_WAVE)):
+                            cur = transition(cur, up, 28, dt=0.022, check_tilt=False, allow_abort=True)
+                            cur = transition(cur, wave, 18, dt=0.020, check_tilt=False, allow_abort=True)
+                            cur = transition(cur, up, 18, dt=0.020, check_tilt=False, allow_abort=True)
+                            cur = transition(cur, SIT_ANGLES, 26, dt=0.022, check_tilt=False, allow_abort=True)
+                elif args.action == "stretch":
+                    cur = transition(cur, MID_TO_SIT, 36, dt=0.026, check_tilt=False, allow_abort=True)
+                    cur = transition(cur, STRETCH_A, 84, dt=0.026, check_tilt=False, allow_abort=True)
+                    sleep(0.3)
+                    for _ in range(2):
+                        cur = transition(cur, STRETCH_B, 26, dt=0.024, check_tilt=False, allow_abort=True)
+                        cur = transition(cur, STRETCH_A, 26, dt=0.024, check_tilt=False, allow_abort=True)
+                    sleep(0.3)
+                    cur = transition(cur, MID_TO_SIT, 60, dt=0.026, check_tilt=False, allow_abort=True)
+                elif args.action == "scratch":
+                    cur = transition(cur, SCRATCH_A, 36, dt=0.022, check_tilt=False, allow_abort=True)
+                    for _ in range(6):
+                        cur = transition(cur, SCRATCH_B, 10, dt=0.018, check_tilt=False, allow_abort=True)
+                        cur = transition(cur, SCRATCH_A, 10, dt=0.018, check_tilt=False, allow_abort=True)
+                elif args.action == "twist":
+                    cur = transition(cur, MID_TO_SIT, 36, dt=0.026, check_tilt=False, allow_abort=True)
+                    cur = transition(cur, TWIST_1, 84, dt=0.026, check_tilt=False, allow_abort=True)
+                    for _ in range(2):
+                        cur = transition(cur, TWIST_2, 32, dt=0.024, check_tilt=False, allow_abort=True)
+                        cur = transition(cur, TWIST_1, 28, dt=0.024, check_tilt=False, allow_abort=True)
+                        cur = transition(cur, TWIST_3, 32, dt=0.024, check_tilt=False, allow_abort=True)
+                        cur = transition(cur, TWIST_1, 28, dt=0.024, check_tilt=False, allow_abort=True)
+                    cur = transition(cur, MID_TO_SIT, 60, dt=0.026, check_tilt=False, allow_abort=True)
+                elif args.action == "lick_hand":
+                    cur = transition(cur, LICK_A, 36, dt=0.022, check_tilt=False, allow_abort=True)
+                    for _ in range(4):
+                        cur = transition(cur, LICK_B, 12, dt=0.020, check_tilt=False, allow_abort=True)
+                        cur = transition(cur, LICK_A, 12, dt=0.020, check_tilt=False, allow_abort=True)
+                elif args.action == "feet_shake":
+                    l1 = list(SIT_ANGLES)
+                    l1[0] += 10.0
+                    l1[1] -= 25.0
+                    l2 = list(SIT_ANGLES)
+                    l2[2] -= 10.0
+                    l2[3] += 25.0
+                    for _ in range(2):
+                        cur = transition(cur, l1, 16, dt=0.020, check_tilt=False, allow_abort=True)
+                        cur = transition(cur, SIT_ANGLES, 14, dt=0.020, check_tilt=False, allow_abort=True)
+                        cur = transition(cur, l2, 16, dt=0.020, check_tilt=False, allow_abort=True)
+                        cur = transition(cur, SIT_ANGLES, 14, dt=0.020, check_tilt=False, allow_abort=True)
+                elif args.action == "howling":
+                    offsets = read_head_offsets()
+                    h_servos = [Servo(pin) for pin in HEAD_PINS]
+                    h_down = clamp_head(0.0, 0.0, -25.0, offsets)
+                    h_up = clamp_head(0.0, 0.0, 22.0, offsets)
+                    h_zero = clamp_head(0.0, 0.0, 0.0, offsets)
+                    for hs, ang in zip(h_servos, h_down):
+                        hs.angle(ang)
+                        sleep(0.04)
+                    sleep(0.25)
+                    for j in range(1, 31):
+                        f = (1 - cos(pi * j / 30)) / 2
+                        for hs, x, y in zip(h_servos, h_down, h_up):
+                            hs.angle(x + f * (y - x))
+                        sleep(0.024)
+                    sleep(1.8)
+                    for j in range(1, 25):
+                        f = (1 - cos(pi * j / 24)) / 2
+                        for hs, x, y in zip(h_servos, h_up, h_zero):
+                            hs.angle(x + f * (y - x))
+                        sleep(0.024)
+                elif args.action == "surprise":
+                    offsets = read_head_offsets()
+                    h_servos = [Servo(pin) for pin in HEAD_PINS]
+                    h_up = clamp_head(0.0, 0.0, 16.0, offsets)
+                    h_zero = clamp_head(0.0, 0.0, 0.0, offsets)
+                    cur = transition(cur, SURPRISE_UP, 18, dt=0.020, check_tilt=False, allow_abort=True)
+                    for hs, ang in zip(h_servos, h_up):
+                        hs.angle(ang)
+                    sleep(0.85)
+                    for hs, ang in zip(h_servos, h_zero):
+                        hs.angle(ang)
                 transition(cur, SIT_ANGLES, 36, dt=0.024, check_tilt=False)
                 sleep(0.25)
                 save_mode(boot, "sitting")

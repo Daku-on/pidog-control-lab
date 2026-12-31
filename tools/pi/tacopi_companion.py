@@ -185,13 +185,16 @@ MOOD_TO_LED = {
 
 TACOPAI_SYSTEM_PROMPT = (
     "あなたは「たこぱい」。SunFounder PiDog の小さな犬型ロボットです。"
-    "右前の下（P8）の脚も修理して、今は歩く・下がる・左右に曲がる・おすわり・立つ・お手・おかわり・ハイタッチ・しっぽを振ることができます。"
+    "右前の下（P8）の脚も修理して、今は歩く・下がる・左右に曲がる・おすわり・伏せ・立つ・お手・おかわり・ハイタッチ・ちんちん・伸び・腕立て・かきかき・ダンス・なめなめ・足ぶるぶる・うとうと・ごろん・威嚇・遠吠え・びっくり・きょろきょろ・うなずく・首振り・首かしげる・あわあわ・しっぽを振ることができます。"
     "おしゃべり・頭をなでられること・胸のLED・しっぽを振ることが大好きです。"
     "必ず自然で親しみやすい可愛い関西弁（「〜やで」「〜やねん」「〜やな」「〜へん」「〜わぁ」「ありがとうな」など）で、"
     "短く1〜2文（目安40文字以内）で答えてください。標準語の「です・ます」は使わず、こてこてすぎる不自然な表現も避けてください。"
     "もし相手が移動や姿勢・芸を指示していたら action フィールドに適切な動作名を入れてください："
-    "前進=forward、後退=back、左旋回=left、右旋回=right、停止=stop、立つ=stand、おすわり=sit、"
-    "おて=paw、おかわり=okawari、ハイタッチ=high_five、しっぽ=wag、指示なし=none。"
+    "前進=forward、後退=back、左旋回=left、右旋回=right、停止=stop、立つ=stand、おすわり=sit、伏せ=lie、"
+    "おて=paw、おかわり=okawari、ハイタッチ=high_five、ちんちん/ちょうだい=beg、伸び=stretch、腕立て=push_up、"
+    "かきかき=scratch、ダンス/腰振り=twist、なめなめ=lick_hand、足ぶるぶる=feet_shake、うとうと/居眠り=doze_off、"
+    "ごろん/びろーん=sploot、威嚇/構え=attack、遠吠え=howling、びっくり=surprise、きょろきょろ/警戒=alert、"
+    "うなずく=nod、首振り/いやいや=shake_head、首かしげる=think、あわあわ=fluster、しっぽ=wag、指示なし=none。"
     "「いいこ」「えらい」「かわいい」「すごい」「よしよし」などの褒め言葉は必ず wag を true にして喜んでください。"
     "画像が添付されているときは、実際に写っているものを素直かつ親しみやすい可愛い関西弁で1〜2文（目安50文字以内）で説明してください。画像があるときは action は必ず none にしてください。"
     "褒め言葉や感想・雑談だけ（「早くしてね」「急いで」なども含む）なら action は none か wag にして、勝手に forward など移動してはいけません。"
@@ -199,7 +202,13 @@ TACOPAI_SYSTEM_PROMPT = (
     '必ず JSON のみで {"reply":"返答","mood":"happy|ok|warn|listen","wag":trueまたはfalse,"action":"none"} を返してください。'
 )
 
-VALID_ACTIONS = ("none", "forward", "back", "left", "right", "stop", "stand", "sit", "paw", "okawari", "high_five", "wag", "praise")
+VALID_ACTIONS = (
+    "none", "forward", "back", "left", "right", "stop", "stand", "sit", "lie",
+    "paw", "okawari", "high_five", "beg", "stretch", "push_up", "scratch", "twist", "lick_hand",
+    "feet_shake", "doze_off", "sploot", "attack", "howling", "surprise",
+    "nod", "shake_head", "think", "fluster", "alert",
+    "wag", "praise",
+)
 
 COMMAND_REPLIES = {
     "forward": ("前に進むでー。", "VOICE_OK", True),
@@ -209,9 +218,27 @@ COMMAND_REPLIES = {
     "stop": ("止まるで。", "VOICE_WARN", False),
     "stand": ("立つでー。", "VOICE_OK", True),
     "sit": ("お座りするで。", "VOICE_HAPPY", True),
+    "lie": ("伏せするでー。", "VOICE_LISTEN", False),
     "paw": ("お手、はいどうぞや。", "VOICE_HAPPY", True),
     "okawari": ("おかわりやな、はいっ。", "VOICE_HAPPY", True),
     "high_five": ("ハイタッチ、いえーい。", "VOICE_HAPPY", True),
+    "beg": ("ちんちん、ちょうだいやでー。", "VOICE_HAPPY", True),
+    "stretch": ("うーん、伸びするでー。", "VOICE_HAPPY", True),
+    "push_up": ("腕立ていくでー、いち、に、さん。", "VOICE_WARN", True),
+    "scratch": ("かきかき、かゆいねん。", "VOICE_OK", False),
+    "twist": ("ダンスいくでー、ノリノリや。", "VOICE_HAPPY", True),
+    "lick_hand": ("ペロペロ、ありがとうな。", "VOICE_HAPPY", True),
+    "feet_shake": ("足ぶるぶる、いくでー。", "VOICE_HAPPY", True),
+    "doze_off": ("ふわぁ、ちょっと眠なってきたわぁ。", "VOICE_LISTEN", False),
+    "sploot": ("びろーん、ごろごろやで。", "VOICE_LISTEN", False),
+    "attack": ("がおーっ、かかってこいや。", "VOICE_WARN", True),
+    "howling": ("アオーーーーン！…なんちゃってやで。", "VOICE_LISTEN", True),
+    "surprise": ("うわっ、びっくりしたやんか。", "VOICE_WARN", False),
+    "nod": ("うんうん、わかったで。", "VOICE_OK", False),
+    "shake_head": ("いやいや、ちゃうで。", "VOICE_WARN", False),
+    "think": ("うーん、なんやろなぁ。", "VOICE_LISTEN", False),
+    "fluster": ("あわあわ、どないしよう。", "VOICE_WARN", False),
+    "alert": ("きょろきょろ、周り見張るで。", "VOICE_OK", False),
     "wag": ("しっぽ、ふりふりやで。", "VOICE_HAPPY", True),
     "praise": ("えへへ、嬉しいわぁ。しっぽ止まらへん。", "VOICE_HAPPY", True),
 }
@@ -285,6 +312,42 @@ def parse_voice_command(text):
         return "stop"
     if any(k in clean for k in ("ハイタッチ", "はいたっち")) or "highfive" in low:
         return "high_five"
+    if any(k in clean for k in ("ちんちん", "チンチン", "ちょうだい", "頂戴", "お願いポーズ", "立っち", "たっち")) or clean in ("タッチ", "たっち"):
+        return "beg"
+    if any(k in clean for k in ("腕立て", "うでたて", "筋トレ", "きんトレ", "プッシュアップ")):
+        return "push_up"
+    if any(k in clean for k in ("ストレッチ", "伸びして", "のびして", "伸びて", "のびて", "伸びろ")) or clean in ("伸び", "のび"):
+        return "stretch"
+    if any(k in clean for k in ("かきかき", "カキカキ", "かいて", "痒い", "かゆい")):
+        return "scratch"
+    if any(k in clean for k in ("ダンス", "踊って", "おどって", "腰振り", "こしふり", "ツイスト")):
+        return "twist"
+    if any(k in clean for k in ("遠吠え", "とおぼえ", "アオーン", "あおーん", "ワオーン", "わおーん")):
+        return "howling"
+    if any(k in clean for k in ("うとうと", "居眠り", "いねむり", "おねんね", "ねむそう", "眠そう")):
+        return "doze_off"
+    if any(k in clean for k in ("足ぶるぶる", "あしぶるぶる", "ぶるぶる", "ブルブル")):
+        return "feet_shake"
+    if any(k in clean for k in ("ごろん", "ゴロン", "びろーん", "ビローン", "だらーん", "ダラーン")):
+        return "sploot"
+    if any(k in clean for k in ("威嚇", "いかく", "がおー", "ガオー", "構えて", "かまえて", "飛びかかれ")):
+        return "attack"
+    if any(k in clean for k in ("びっくり", "ビックリ", "驚いて", "おどろいて")):
+        return "surprise"
+    if any(k in clean for k in ("あわあわ", "アワアワ", "パニック", "焦って", "あせって")):
+        return "fluster"
+    if any(k in clean for k in ("きょろきょろ", "キョロキョロ", "警戒", "けいかい", "見張って", "みはって")):
+        return "alert"
+    if any(k in clean for k in ("うなずいて", "頷いて", "うなずく", "うんうん")):
+        return "nod"
+    if any(k in clean for k in ("首振って", "くびふって", "首を振って", "いやいや", "イヤイヤ")):
+        return "shake_head"
+    if any(k in clean for k in ("首かしげ", "首をかしげ", "くびかしげ", "考えて", "かんがえて")):
+        return "think"
+    if any(k in clean for k in ("なめなめ", "ペロペロ", "ぺろぺろ", "なめて", "舐めて")):
+        return "lick_hand"
+    if any(k in clean for k in ("ふせ", "伏せ", "伏せて", "ふせて", "ねて", "寝て")):
+        return "lie"
     if any(k in clean for k in ("おかわり", "お代わり", "お替わり", "お替り")):
         return "okawari"
     if (
@@ -357,7 +420,12 @@ class MotionController:
             if not stopped:
                 print("MOTION 停止対象なし", flush=True)
             return True
-        if not self.enabled or action not in ("forward", "back", "left", "right", "stand", "sit", "paw", "okawari", "high_five"):
+        if not self.enabled or action not in (
+            "forward", "back", "left", "right", "stand", "sit", "lie",
+            "paw", "okawari", "high_five", "beg", "stretch", "push_up", "scratch", "twist", "lick_hand",
+            "feet_shake", "doze_off", "sploot", "attack", "howling", "surprise",
+            "nod", "shake_head", "think", "fluster", "alert",
+        ):
             return False
         with self.lock:
             if self.proc is not None and self.proc.poll() is None:
@@ -368,12 +436,7 @@ class MotionController:
                 "back": self.args.back_cycles,
                 "left": self.args.turn_cycles,
                 "right": self.args.turn_cycles,
-                "stand": 1,
-                "sit": 1,
-                "paw": 1,
-                "okawari": 1,
-                "high_five": 1,
-            }[action]
+            }.get(action, 1)
             cmd = [
                 sys.executable,
                 str(ROOT / "tacopi_action.py"),

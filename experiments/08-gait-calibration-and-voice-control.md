@@ -115,5 +115,14 @@ Robot HAT 給電中（`throttled=0x0`）で、公式の `Trot`（`width=100mm, h
 
 これにより体感速度を落とさずに発話の明瞭度と抑揚を大幅に向上できました。
 
+## 10. 芸・首リアクションの全面追加と実機修正
+
+SunFounder 公式 `preset_actions.py` / `actions_dictionary.py` をベースに、[tacopi_action.py](../tools/pi/tacopi_action.py) と [tacopi_companion.py](../tools/pi/tacopi_companion.py) へ脚・首の動作をまとめて追加しました。
+
+- **公式 `push_up`（腕立て）の姿勢遷移**: お座りから直接呼ぶと後ろ脚のひざが `-45° → +70°`（`115°`）に一気に伸びて前へ飛んだため、公式 `examples/`（`STATUS_STAND`）と同様に **立位 → `72` フレームで `PUSH_UP_A` → `3` 往復 → 伏せ（`lie`）着地** へ修正し、安定動作を確認しました（`min_V=8.28〜8.34V`, `throttled=0x0`）。
+- **「ちんちん（`beg`）」の重心対策**: お座りから両前足を同時に上げると、頭まわり（首サーボ3個・超音波・カメラ・LED）と電池の前重心で伏せ側へ倒れるため、**左右交互ハイタッチ**（常に3本接地・各2回）に変更し、安定動作を確認しました。
+- **追加動作（全27種＋褒めしっぽ振り）**: `doze_off`（うとうと）、`feet_shake`（足ぶるぶる）、`sploot`（ごろん）、`attack`（威嚇）、`howling`（遠吠え、`min_V=8.35〜8.36V`）、`surprise`（びっくり）、`alert`（きょろきょろ）、`nod`（うなずく）、`shake_head`（首振り）、`think`（首かしげる）、`fluster`（あわあわ）。首だけの動作は脚を動かさず `.posture.json` も変更しません。
+- **首の `P6`（傾き）オフセット戻し**: 遠吠え後に犬から見て右へ傾いていたため確認したところ、首の物理修復後も `~/.config/pidog/pidog.conf` に旧 `head_servo_offset_list = [0, -20, 0]` が残っていたのが原因でした。`[0, 0, 0]` に更新し、正面でまっすぐ戻ることを目視確認しました。
+
 ※ 実機で `get_battery_voltage()` が一瞬 `0.00V` を返す現象があったため、`tacopi_action.py` では `v > 1.0` のみ `min_V` に反映するように修正済みです（低電圧判定は3回中央値で継続）。
 ※ 室内の画像・音声・APIキー・1Password 参照・独自ボイスID・接続先情報はリポジトリに含めていません。
