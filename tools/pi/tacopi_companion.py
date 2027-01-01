@@ -58,6 +58,10 @@ LED_MAP = {
     "VOICE_OK": ("boom", "green", 1.8, 1.0),
     "VOICE_WARN": ("boom", "yellow", 1.8, 1.0),
     "VOICE_LISTEN": ("boom", "cyan", 1.6, 1.0),
+    "RAKUGO_CENTER": ("boom", "pink", 1.8, 1.0),
+    "RAKUGO_LEFT": ("boom", "green", 1.8, 1.0),
+    "RAKUGO_RIGHT": ("boom", "yellow", 1.8, 1.0),
+    "RAKUGO_PUNCH": ("boom", "pink", 0.55, 1.0),
 }
 LED_HOLD_SEC = 3.0
 
@@ -136,12 +140,12 @@ class LedController:
     def start(self):
         self.thread.start()
 
-    def set_event(self, key):
+    def set_event(self, key, hold_sec=None):
         if key not in LED_MAP:
             return
         with self.lock:
             self.desired = LED_MAP[key]
-            self.revert_at = monotonic() + LED_HOLD_SEC
+            self.revert_at = monotonic() + (LED_HOLD_SEC if hold_sec is None else float(hold_sec))
 
     def _run(self):
         strip = None
@@ -225,9 +229,23 @@ def should_allow_gemini_action(
     """Jev有効時、雑談中にGeminiが単独で返す脚移動・起立アクションを抑止する。"""
     if not action or action == "none":
         return False
-    if jev_enabled and action in STRICT_MOTION_ACTIONS:
-        return jev_action == action and jev_action_conf >= 0.40
+    if action in STRICT_MOTION_ACTIONS:
+        return bool(jev_enabled and jev_action == action and jev_action_conf >= 0.40)
     return True
+
+
+LOCAL_FILLERS = {
+    "", "あ", "い", "う", "え", "お", "ん", "で", "ね", "な", "の", "は", "を",
+    "に", "へ", "が", "も", "と", "や", "うん", "うーん", "ふん", "ふーん",
+    "へー", "へえ", "ほー", "ほう", "えー", "えーと", "えっと", "ええと",
+    "あの", "あのー", "その", "ま", "まあ", "まぁ", "あー", "おー",
+}
+
+
+def is_filler_only(text):
+    """Jev無効時に相槌・ノイズだけでGeminiを呼ばないための軽量ローカル除外。"""
+    clean = re.sub(r"[。、！？!?\s,.…・〜～]+", "", str(text or ""))
+    return clean in LOCAL_FILLERS
 
 
 ACTION_LABELS = {
@@ -1135,8 +1153,18 @@ class GeminiBrain:
         self.max_turns = max_turns
         self.history = deque(maxlen=max_turns * 2)
         self.recent_lines = deque(maxlen=8)
+        self.recent_rakugo_titles = deque(maxlen=6)
         self.lock = threading.Lock()
         self.session = requests.Session()
+
+    def _now_context_ja(self):
+        now = datetime.now()
+        wd = ("月", "火", "水", "木", "金", "土", "日")[now.weekday()]
+        return (
+            f"現在日時: {now.year}年{now.month}月{now.day}日({wd}) "
+            f"{now.hour:02d}:{now.minute:02d}（{self._time_slot_ja()}）。"
+            f"時刻や日付・曜日を聞かれたら、この値を元に正確に答えてください。"
+        )
 
     def _time_slot_ja(self):
         h = datetime.now().hour
@@ -1245,6 +1273,101 @@ class GeminiBrain:
             with self.lock:
                 self.recent_lines.append(line)
         return line
+
+    def generate_rakugo(self, prefer_carbon=False, timeout=6.0, avoid_titles=(), allow_fallback=True):
+        """上下を切る演出付きの短い関西弁ロボット落語の台本JSONを生成する。"""
+        with self.lock:
+            recent_titles = list(dict.fromkeys([*self.recent_rakugo_titles, *avoid_titles]))
+        avoid_str = " / ".join(recent_titles[-15:]) if recent_titles else "なし"
+        prompt = (
+            "あなたは上方落語の座付き作家です。犬型ロボット「たこぱい」が演じる超短い一席（全体25〜35秒）をJSONで書いてください。\n"
+            "【一番大事な条件：ちゃんとしたサゲ（落ち）を必ず作ること】\n"
+            "- ダメな終わり方の例：「もう元気やんけ」「自分で歩いて帰れ」「結局〜なだけやな」のような説明や普通のツッコミだけで終わるのは禁止！\n"
+            "- 良いサゲ（落ち）の型を1つ選んで作ること：\n"
+            "  1) 言葉遊び・掛詞（ダジャレではなく、会話の中で自然に別の意味にひっくり返る）\n"
+            "  2) 伏線の逆転（最初に言った一言が、最後の行でまったく別の意味として綺麗に回収される）\n"
+            "  3) 勘違いの二重構造（最後まで相手と噛み合っていなかったことが一言で判明する）\n"
+            "【構成】\n"
+            "- まず \"sageru\" に「どんな伏線をどうひっくり返して落とすか」を1文で設計してから \"lines\" を書くこと\n"
+            "- lines は 5〜7 行。1行目は center（短い枕）、中盤は left と right のテンポ良い掛け合い、最終行はひと呼吸置いてスパッと短く落とす（15〜35文字）\n"
+            "- 各行の text は 12〜38 文字の自然な関西弁（漢字かな交じり）。テンポよく短いセリフにする\n"
+            "- 絵文字・顔文字・記号・カッコ書き・ト書き・下ネタは禁止\n"
+            f"- 避ける題名: {avoid_str}\n"
+            "- 最終行の直前の pause は 0.7〜0.95 秒、それ以外は 0.15〜0.4 秒\n"
+            '必ずJSONのみで {"sageru":"落ちの設計","title":"題名","lines":[{"side":"center|left|right","mood":"happy|ok|warn|listen","pause":0.3,"text":"セリフ"}]} を返してください。'
+        )
+        if prefer_carbon:
+            rakugo_models = [m for m in self.deep_models if "carbon" in m] + [
+                m for m in self.deep_models if "helium" in m
+            ]
+        else:
+            rakugo_models = [m for m in self.deep_models if "helium" in m] + [
+                m for m in self.models[:2] if "helium" not in m
+            ]
+        if not rakugo_models:
+            rakugo_models = self.deep_models[:2]
+        for model_name in rakugo_models[:3]:
+            gen_cfg = {
+                "responseMimeType": "application/json",
+                "maxOutputTokens": 16384 if prefer_carbon else 4096,
+                "temperature": 1.0,
+            }
+            tc = self._thinking_config(model_name, deep=prefer_carbon)
+            if tc is not None:
+                gen_cfg["thinkingConfig"] = tc
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model_name}:generateContent"
+            )
+            try:
+                t0 = monotonic()
+                resp = self.session.post(
+                    url,
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": self.api_key,
+                    },
+                    json={
+                        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                        "generationConfig": gen_cfg,
+                    },
+                    timeout=timeout,
+                )
+                if resp.status_code == 200:
+                    parts = (
+                        resp.json()
+                        .get("candidates", [{}])[0]
+                        .get("content", {})
+                        .get("parts", [])
+                    )
+                    text_out = "".join(
+                        p.get("text", "") for p in parts if not p.get("thought")
+                    ).strip()
+                    data = json.loads(text_out)
+                    parsed = parse_rakugo_script(data)
+                    if parsed is not None:
+                        sageru = str(data.get("sageru", "")).strip()
+                        parsed["sageru"] = sageru
+                        parsed["model"] = model_name
+                        with self.lock:
+                            self.recent_rakugo_titles.append(parsed["title"])
+                        print(
+                            f"RAKUGO LLM ({model_name}, {monotonic()-t0:.2f}s): "
+                            f"「{parsed['title']}」 {len(parsed['lines'])}行 sageru={sageru}",
+                            flush=True,
+                        )
+                        return parsed
+            except Exception as exc:
+                print(f"RAKUGO LLM 失敗 ({model_name}): {exc}", flush=True)
+        if not allow_fallback:
+            return None
+        pool = [x for x in RAKUGO_FALLBACKS if x["title"] not in recent_titles] or list(RAKUGO_FALLBACKS)
+        chosen = dict(random.choice(pool))
+        chosen["model"] = "fallback"
+        with self.lock:
+            self.recent_rakugo_titles.append(chosen["title"])
+        print(f"RAKUGO フォールバック台本: 「{chosen['title']}」", flush=True)
+        return chosen
 
     def extract_name(self, text):
         """自己紹介発話から表示名とTTS読みかなを取り出す（自動登録用）。"""
@@ -1483,10 +1606,11 @@ class GeminiBrain:
             if timeout_override is not None
             else (8 if image_bytes is not None else 4)
         )
+        now_ctx = self._now_context_ja()
         sys_prompt = (
-            f"{TACOPAI_SYSTEM_PROMPT}\n{system_extra}"
+            f"{TACOPAI_SYSTEM_PROMPT}\n{now_ctx}\n{system_extra}"
             if system_extra
-            else TACOPAI_SYSTEM_PROMPT
+            else f"{TACOPAI_SYSTEM_PROMPT}\n{now_ctx}"
         )
         target_models = models_override if models_override is not None else self.models
         for model_name in target_models:
@@ -1735,6 +1859,358 @@ def build_wag_angles(big=False, dt=0.020):
     return angles
 
 
+def wants_rakugo(text):
+    clean = normalize_text(text)
+    if not clean:
+        return False
+    if any(
+        k in clean
+        for k in (
+            "落語屋って", "落語やって", "落語して", "落語きかせて", "落語聞かせて",
+            "落語お願い", "落語おねがい", "落語みせて", "落語見せて",
+            "落語はなして", "落語話して", "落語やて", "落語やで",
+            "らくごやって", "らくごして", "らくごきかせて",
+            "小噺", "こばなし", "一席", "いっせき",
+        )
+    ):
+        return True
+    return clean in ("落語", "らくご", "落語や", "落語してな", "落語やってな")
+
+
+RAKUGO_FALLBACKS = (
+    {
+        "title": "充電まんじゅう",
+        "lines": [
+            {"side": "center", "mood": "happy", "pause": 0.4, "text": "ロボット界で一番こわいもん、知ってはりますか。"},
+            {"side": "left", "mood": "ok", "pause": 0.35, "text": "そら水たまりやろ。濡れたら一発でアウトや。"},
+            {"side": "right", "mood": "warn", "pause": 0.45, "text": "いや、わいはな、フル充電のケーブルがこわいねん。"},
+            {"side": "left", "mood": "listen", "pause": 0.35, "text": "なんでや、挿したら元気になるやないか。"},
+            {"side": "right", "mood": "warn", "pause": 0.65, "text": "こわすぎて寝られへんねん、ほら、今も電池減ってきたから早めに挿してや。"},
+            {"side": "center", "mood": "happy", "pause": 0.4, "text": "結局おかわりがほしいだけ、っちゅうおあとで。"},
+        ],
+    },
+    {
+        "title": "時おやつ",
+        "lines": [
+            {"side": "center", "mood": "happy", "pause": 0.4, "text": "おなかが空いたロボット犬が、おやつ屋さんへ行きました。"},
+            {"side": "left", "mood": "ok", "pause": 0.35, "text": "おっちゃん、ビスケット何個や。今なんボルトか数えながら食べるで。"},
+            {"side": "right", "mood": "ok", "pause": 0.35, "text": "ひとつ、ふたつ、みっつ。今ちょうど何時や。"},
+            {"side": "left", "mood": "happy", "pause": 0.5, "text": "八時やで。よっつ、いつつ、って誤魔化そ思ったら。"},
+            {"side": "right", "mood": "warn", "pause": 0.6, "text": "あんた、電圧が八点三ボルトって腹の横に出てるで。"},
+            {"side": "center", "mood": "happy", "pause": 0.4, "text": "ごまかしても、残量バレてしまうのがつらいとこでございます。"},
+        ],
+    },
+)
+
+
+def parse_rakugo_script(data):
+    if not isinstance(data, dict):
+        return None
+    title = str(data.get("title", "")).strip()
+    raw_lines = data.get("lines")
+    if not title or not isinstance(raw_lines, list) or len(raw_lines) < 3:
+        return None
+    lines = []
+    for item in raw_lines[:8]:
+        if not isinstance(item, dict):
+            continue
+        txt = str(item.get("text", "")).strip()
+        if not txt:
+            continue
+        side = str(item.get("side", "center")).strip().lower()
+        if side not in ("left", "right", "center"):
+            side = "center"
+        mood = str(item.get("mood", "ok")).strip().lower()
+        if mood not in ("happy", "ok", "warn", "listen"):
+            mood = "ok"
+        try:
+            pause = float(item.get("pause", 0.35))
+        except Exception:
+            pause = 0.35
+        pause = max(0.15, min(1.0, pause))
+        lines.append({"side": side, "mood": mood, "pause": pause, "text": txt})
+    if len(lines) < 3:
+        return None
+    return {"title": title, "lines": lines}
+
+
+RAKUGO_HEAD_POSES = {
+    "center": (0.0, 0.0, 0.0),
+    "left": (26.0, 4.0, 4.0),
+    "right": (-26.0, -4.0, 2.0),
+    "bow": (0.0, 0.0, -24.0),
+}
+RAKUGO_PITCH_OFFSET = 45.0
+
+
+def move_rakugo_head(servos, cur, target, steps=22, dt=0.020):
+    if not servos:
+        return list(target)
+    a = (
+        max(-45.0, min(45.0, float(cur[0]))),
+        max(-30.0, min(30.0, float(cur[1]))),
+        max(5.0, min(75.0, RAKUGO_PITCH_OFFSET + float(cur[2]))),
+    )
+    b = (
+        max(-45.0, min(45.0, float(target[0]))),
+        max(-30.0, min(30.0, float(target[1]))),
+        max(5.0, min(75.0, RAKUGO_PITCH_OFFSET + float(target[2]))),
+    )
+    for j in range(1, steps + 1):
+        t0 = monotonic()
+        f = min_jerk(j / steps)
+        for s, x, y in zip(servos, a, b):
+            s.angle(x + f * (y - x))
+        sleep(max(0.0, dt - (monotonic() - t0)))
+    return list(target)
+
+
+DEFAULT_RAKUGO_NOTEBOOK = Path.home() / ".config" / "tacopi" / "rakugo_netacho.json"
+
+
+class RakugoNotebook:
+    """裏スレッドで gemini-4-carbon 台本を仕込み、0秒即上演＋再利用回避を行うネタ帳。"""
+
+    def __init__(self, path=None, max_keep=30, target_unplayed=2):
+        self.path = Path(path) if path is not None else DEFAULT_RAKUGO_NOTEBOOK
+        self.max_keep = max_keep
+        self.target_unplayed = target_unplayed
+        self.lock = threading.Lock()
+        self.refilling = False
+        self.last_title = None
+        self.scripts = []
+        self._load()
+
+    def _load(self):
+        try:
+            if not self.path.exists():
+                return
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            raw = data.get("scripts", []) if isinstance(data, dict) else []
+            loaded = []
+            for item in raw:
+                parsed = parse_rakugo_script(item)
+                if parsed is None:
+                    continue
+                parsed["sageru"] = str(item.get("sageru", "")).strip()
+                parsed["model"] = str(item.get("model", "unknown")).strip()
+                parsed["created_at"] = str(item.get("created_at", "")).strip()
+                try:
+                    parsed["played"] = max(0, int(item.get("played", 0)))
+                except Exception:
+                    parsed["played"] = 0
+                loaded.append(parsed)
+            self.scripts = loaded
+        except Exception as exc:
+            print(f"RAKUGO ネタ帳読込エラー: {exc}", flush=True)
+
+    def _save_locked(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.path.parent, 0o700)
+        except OSError:
+            pass
+        tmp = self.path.with_suffix(".tmp")
+        payload = {"scripts": self.scripts}
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(self.path)
+
+    def all_titles(self):
+        with self.lock:
+            return [s["title"] for s in self.scripts]
+
+    def count_unplayed(self):
+        with self.lock:
+            return sum(1 for s in self.scripts if s.get("played", 0) == 0)
+
+    def add_script(self, script, played=0):
+        parsed = parse_rakugo_script(script)
+        if parsed is None:
+            return False
+        entry = dict(parsed)
+        entry["sageru"] = str(script.get("sageru", "")).strip()
+        entry["model"] = str(script.get("model", "unknown")).strip()
+        entry["created_at"] = str(
+            script.get("created_at") or datetime.now().isoformat(timespec="seconds")
+        )
+        entry["played"] = max(0, int(played))
+        with self.lock:
+            if any(s["title"] == entry["title"] for s in self.scripts):
+                return False
+            self.scripts.append(entry)
+            while len(self.scripts) > self.max_keep:
+                played_idxs = [i for i, s in enumerate(self.scripts) if s.get("played", 0) > 0]
+                if not played_idxs:
+                    break
+                self.scripts.pop(played_idxs[0])
+            self._save_locked()
+        return True
+
+    def pop_for_show(self):
+        with self.lock:
+            if not self.scripts:
+                return None
+            unplayed = [s for s in self.scripts if s.get("played", 0) == 0]
+            if unplayed:
+                carbon_u = [s for s in unplayed if "carbon" in s.get("model", "")]
+                chosen = (carbon_u or unplayed)[0]
+            else:
+                cands = [s for s in self.scripts if s["title"] != self.last_title] or self.scripts
+                min_p = min(s.get("played", 0) for s in cands)
+                chosen = random.choice([s for s in cands if s.get("played", 0) == min_p])
+            chosen["played"] = chosen.get("played", 0) + 1
+            self.last_title = chosen["title"]
+            self._save_locked()
+            return dict(chosen)
+
+    def refill_async(self, brain, stop_event=None):
+        if brain is None:
+            return False
+        with self.lock:
+            if self.refilling:
+                return False
+            unplayed = sum(1 for s in self.scripts if s.get("played", 0) == 0)
+            if unplayed >= self.target_unplayed:
+                return False
+            self.refilling = True
+
+        def _worker():
+            try:
+                while not (stop_event is not None and stop_event.is_set()):
+                    if self.count_unplayed() >= self.target_unplayed:
+                        break
+                    sc = brain.generate_rakugo(
+                        prefer_carbon=True,
+                        timeout=60.0,
+                        avoid_titles=self.all_titles(),
+                        allow_fallback=False,
+                    )
+                    if sc is None:
+                        break
+                    added = self.add_script(sc, played=0)
+                    if not added:
+                        break
+                    print(
+                        f"RAKUGO ネタ帳補充: 「{sc['title']}」 (model={sc.get('model','?')}, "
+                        f"未上演={self.count_unplayed()}, 総数={len(self.scripts)})",
+                        flush=True,
+                    )
+            except Exception as exc:
+                print(f"RAKUGO ネタ帳補充エラー: {exc}", flush=True)
+            finally:
+                with self.lock:
+                    self.refilling = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return True
+
+
+def run_rakugo_show(user_text, brain, reactor, motion, stop_event, notebook=None):
+    """上下を切る首の向き・役ごとのLED保持・お辞儀を同期させた短いロボット落語を実演する。"""
+    side_led = {
+        "center": "RAKUGO_CENTER",
+        "left": "RAKUGO_LEFT",
+        "right": "RAKUGO_RIGHT",
+    }
+    servos = []
+    cur = [0.0, 0.0, 0.0]
+    try:
+        # ネタ帳に仕込み済みがあれば 0 秒取得、空のときだけ並列で高速生成
+        script_box = {"script": notebook.pop_for_show() if notebook is not None else None}
+        gen_th = None
+        if script_box["script"] is not None:
+            sc_hit = script_box["script"]
+            print(
+                f"RAKUGO ネタ帳から上演: 「{sc_hit['title']}」 (model={sc_hit.get('model','?')}, played={sc_hit.get('played',1)})",
+                flush=True,
+            )
+        else:
+            def _gen():
+                script_box["script"] = brain.generate_rakugo(
+                    prefer_carbon=False,
+                    timeout=6.0,
+                    avoid_titles=notebook.all_titles() if notebook is not None else (),
+                )
+
+            gen_th = threading.Thread(target=_gen, daemon=True)
+            gen_th.start()
+        wait_until = monotonic() + 6.0
+        while reactor.is_speaking() and monotonic() < wait_until and not stop_event.is_set():
+            sleep(0.08)
+        if not stop_event.is_set() and not reactor.rakugo_cancel.is_set():
+            if reactor.led is not None:
+                reactor.led.set_event("RAKUGO_CENTER", hold_sec=20.0)
+            print(f"VOICE 認識=「{user_text}」 -> 落語開始", flush=True)
+            reactor.wag(big=False)
+            reactor.say_blocking("ほな、一席いくでー。座布団に座って待ってな。")
+        if gen_th is not None:
+            gen_th.join(timeout=8.0)
+        script = script_box["script"]
+        if script is None:
+            script = random.choice(RAKUGO_FALLBACKS)
+        elif gen_th is not None and notebook is not None and script.get("model") != "fallback":
+            notebook.add_script(script, played=1)
+        if stop_event.is_set() or reactor.rakugo_cancel.is_set():
+            return
+        try:
+            from robot_hat import Servo
+
+            for pin in (4, 6, 5):  # yaw, roll, pitch
+                servos.append(Servo(pin))
+                sleep(0.04)
+        except Exception as exc:
+            print(f"RAKUGO 首サーボ初期化スキップ: {exc}", flush=True)
+            servos = []
+        cur = move_rakugo_head(servos, cur, RAKUGO_HEAD_POSES["center"], steps=18)
+        if reactor.led is not None:
+            reactor.led.set_event("RAKUGO_CENTER", hold_sec=20.0)
+        reactor.say_blocking(f"演目は、{script['title']}、でございます。")
+        if stop_event.is_set() or reactor.rakugo_cancel.is_set():
+            return
+        cur = move_rakugo_head(servos, cur, RAKUGO_HEAD_POSES["bow"], steps=20)
+        sleep(0.28)
+        cur = move_rakugo_head(servos, cur, RAKUGO_HEAD_POSES["center"], steps=20)
+        for idx, line in enumerate(script["lines"]):
+            if stop_event.is_set() or reactor.rakugo_cancel.is_set():
+                reactor.say_blocking("おっ、今日はこのへんにしとくで。おおきに！")
+                break
+            is_last = idx == len(script["lines"]) - 1
+            pose = RAKUGO_HEAD_POSES.get(line["side"], RAKUGO_HEAD_POSES["center"])
+            cur = move_rakugo_head(servos, cur, pose, steps=22)
+            led_key = "RAKUGO_PUNCH" if is_last else side_led.get(line["side"], "RAKUGO_CENTER")
+            if reactor.led is not None:
+                reactor.led.set_event(led_key, hold_sec=15.0)
+            print(f"RAKUGO [{idx+1}/{len(script['lines'])}] side={line['side']} led={led_key} text=「{line['text']}」", flush=True)
+            reactor.say_blocking(line["text"])
+            pause_end = monotonic() + line["pause"]
+            while monotonic() < pause_end and not stop_event.is_set() and not reactor.rakugo_cancel.is_set():
+                sleep(0.05)
+        if not stop_event.is_set() and not reactor.rakugo_cancel.is_set():
+            if reactor.led is not None:
+                reactor.led.set_event("RAKUGO_PUNCH", hold_sec=4.0)
+            reactor.wag(big=False)
+            cur = move_rakugo_head(servos, cur, RAKUGO_HEAD_POSES["bow"], steps=24)
+            sleep(0.55)
+            cur = move_rakugo_head(servos, cur, RAKUGO_HEAD_POSES["center"], steps=24)
+            print(f"RAKUGO 完了: 「{script['title']}」", flush=True)
+    except Exception as exc:
+        print(f"RAKUGO 実行エラー: {exc}", flush=True)
+    finally:
+        if servos:
+            try:
+                move_rakugo_head(servos, cur, RAKUGO_HEAD_POSES["center"], steps=20)
+            except Exception:
+                pass
+        if reactor.led is not None:
+            reactor.led.set_event("VOICE_LISTEN", hold_sec=0.2)
+        reactor.rakugo_cancel.clear()
+        reactor.rakugo_busy = False
+        reactor.last_activity = monotonic()
+        if notebook is not None and not stop_event.is_set():
+            notebook.refill_async(brain, stop_event)
+
+
 class Reactor:
     def __init__(
         self,
@@ -1767,6 +2243,8 @@ class Reactor:
         self.last_activity = monotonic()
         self.find_busy = False
         self.voice_busy = False
+        self.rakugo_busy = False
+        self.rakugo_cancel = threading.Event()
         self.game_active = False
         self.current_person = None
         self.person_lock = threading.Lock()
@@ -1860,6 +2338,57 @@ class Reactor:
             )
             self.mute_until = monotonic() + 10.0
             return True
+
+    def say_blocking(self, text):
+        """落語など演出同期用に1行を同期再生する（ElevenLabs優先、失敗時はOpenJTalk）。"""
+        if not self.use_say or not text:
+            return
+        wait_until = monotonic() + 6.0
+        while monotonic() < wait_until:
+            with self.say_lock:
+                if not self.tts_busy and (self.speech_proc is None or self.speech_proc.poll() is not None):
+                    self.tts_busy = True
+                    self.mute_until = monotonic() + 30.0
+                    break
+            sleep(0.05)
+        else:
+            return
+        try:
+            if self.tts_mode == "elevenlabs" and self.elevenlabs_key:
+                if self.tts_session is None:
+                    import requests
+
+                    self.tts_session = requests.Session()
+                elevenlabs_tts_play(
+                    text,
+                    self.elevenlabs_key,
+                    self.voice_id,
+                    self.tts_model,
+                    session=self.tts_session,
+                    cache=self.tts_cache,
+                )
+            else:
+                subprocess.run(
+                    [SAY_BIN, text],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                )
+        except Exception as exc:
+            print(f"同期TTS失敗 -> OpenJTalk代用: {exc}", flush=True)
+            try:
+                subprocess.run(
+                    [SAY_BIN, text],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                )
+            except Exception as exc2:
+                print(f"OpenJTalk代用失敗: {exc2}", flush=True)
+        finally:
+            with self.say_lock:
+                self.tts_busy = False
+                self.mute_until = monotonic() + 0.9
 
     def _do_wag(self, big=False):
         try:
@@ -2825,6 +3354,7 @@ def battery_loop(stop_event, reactor, motion, enroll=None, brain=None, interval=
             or (monotonic() - motion.last_motion_end) < 6.0
             or reactor.is_speaking()
             or reactor.find_busy
+            or reactor.rakugo_busy
             or (enroll and enroll.active)
         ):
             continue
@@ -2862,7 +3392,7 @@ def idle_loop(stop_event, reactor, motion, idle_min=45.0, idle_max=90.0, enroll=
         quiet = monotonic() - reactor.last_activity
         if quiet < next_wait:
             continue
-        if reactor.is_speaking() or reactor.voice_busy or reactor.find_busy or motion.is_busy() or (enroll and enroll.active):
+        if reactor.is_speaking() or reactor.voice_busy or reactor.find_busy or reactor.rakugo_busy or motion.is_busy() or (enroll and enroll.active):
             continue
         mode = read_current_posture_mode()
         if mode == "lying":
@@ -2906,6 +3436,7 @@ def face_watch_loop(stop_event, reactor, motion, face_matcher, interval=1.5, coo
             reactor.is_speaking()
             or reactor.voice_busy
             or reactor.find_busy
+            or reactor.rakugo_busy
             or reactor.game_active
             or motion.is_busy()
         ):
@@ -3021,7 +3552,7 @@ def face_watch_loop(stop_event, reactor, motion, face_matcher, interval=1.5, coo
 
 
 def voice_loop_scribe(
-    stop_event, device, reactor, api_key, model_id, min_rms, brain=None, motion=None, enable_vision=False, jev=None, face_matcher=None, speaker_matcher=None, enroll=None
+    stop_event, device, reactor, api_key, model_id, min_rms, brain=None, motion=None, enable_vision=False, jev=None, face_matcher=None, speaker_matcher=None, enroll=None, rakugo_notebook=None
 ):
     import requests
 
@@ -3238,6 +3769,30 @@ def voice_loop_scribe(
                                         continue
                                     else:
                                         pending_confirm = None
+                            if reactor.rakugo_busy:
+                                if cmd_act == "stop" or any(
+                                    k in clean_text
+                                    for k in ("やめて", "おわり", "終わり", "ストップ", "もういい")
+                                ):
+                                    reactor.rakugo_cancel.set()
+                                    print(f"RAKUGO 中断要求=「{text}」", flush=True)
+                                else:
+                                    print(f"VOICE 落語中スキップ=「{text}」", flush=True)
+                                continue
+                            if wants_rakugo(text) and brain is not None:
+                                if motion and motion.is_idle_busy():
+                                    motion.wait_idle_done(timeout=5.5)
+                                if reactor.find_busy or (motion and motion.is_busy()):
+                                    reactor.voice_event(text, "今ちょうど動いてるから、終わったらやるな。", "VOICE_LISTEN", False)
+                                    continue
+                                reactor.rakugo_busy = True
+                                reactor.rakugo_cancel.clear()
+                                threading.Thread(
+                                    target=run_rakugo_show,
+                                    args=(text, brain, reactor, motion, stop_event, rakugo_notebook),
+                                    daemon=True,
+                                ).start()
+                                continue
                             if cmd_act is not None and not (shiritori.active and cmd_act == "stop"):
                                 if cmd_act != "stop" and motion.is_idle_busy():
                                     motion.wait_idle_done(timeout=5.5)
@@ -3399,6 +3954,9 @@ def voice_loop_scribe(
                                     )
                                 continue
                             elif brain is not None:
+                                if jev is None and is_filler_only(text):
+                                    print(f"VOICE 相槌無視(ローカル)=「{text}」", flush=True)
+                                    continue
                                 find_tgt = extract_find_target(text) if enable_vision else None
                                 if find_tgt is not None:
                                     if motion and motion.is_idle_busy():
@@ -3760,6 +4318,13 @@ def main():
         )
     touch = DualTouch("D2", "D3")
     if args.stt == "scribe":
+        rakugo_notebook = RakugoNotebook() if brain is not None else None
+        if rakugo_notebook is not None:
+            print(
+                f"落語ネタ帳ON ({rakugo_notebook.path.name}, 未上演={rakugo_notebook.count_unplayed()}, 総数={len(rakugo_notebook.scripts)})",
+                flush=True,
+            )
+            rakugo_notebook.refill_async(brain, stop_event)
         voice_thread = threading.Thread(
             target=voice_loop_scribe,
             args=(
@@ -3776,6 +4341,7 @@ def main():
                 face_matcher,
                 speaker_matcher,
                 enroll,
+                rakugo_notebook,
             ),
             daemon=True,
         )

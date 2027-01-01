@@ -257,4 +257,21 @@ SunFounder 公式 `preset_actions.py` / `actions_dictionary.py` をベースに�
   - 推論自体（`142〜146ms`）は不変だが、`IDLE alert --quiet` / `think --quiet` とそのサーボ音由来の空 `Scribe` が `face_watch_loop` をスキップさせていたため、**`--face-interval` を `2.5s → 1.5s`**、**`--idle-min/max` を `22〜45s → 45〜90s`** に調整。
   - 実機ログで無駄なアイドル動作・空 `Scribe` 割り込みゼロ、2人連続一発一致（`147ms`, `score=0.589 / sec=0.223` → `145ms`, `score=0.548 / sec=0.218`）、遠景 `conf=0.89, box=(0.12, 0.14)` の安全スルーを確認しました。
 
-※ 室内の画像・音声・APIキー・1Password 参照・独自ボイスID・接続先情報・個人名／顔特徴量／声紋データはリポジトリに含めていません。
+## 19. ロボット落語（上下・LED同期・ネタ帳）・Jev オフ運用・現在時刻注入
+
+[tacopi_companion.py](../tools/pi/tacopi_companion.py) に、音声×首サーボ×LED を同期演出するミニ落語モード・裏先読みネタ帳・Jev オフ時の軽量ローカル安全対策・現在日時注入を追加しました。
+
+- **たこぱいミニ落語（`wants_rakugo()` / `run_rakugo_show()` / `move_rakugo_head()`）**:
+  - 「落語やって」「落語して」「小噺」「一席」（および STT 誤変換の「落語屋って」）で起動。「落語ってなに？」等の質問には非反応。
+  - `min_jerk()` で首 `P4/P6/P5`（`HEAD_PITCH_OFFSET = 45.0`）を左右に振って **上下（かみしも）を切り**（`left: +26°`, `right: -26°`）、演目紹介とオチでお辞儀（`-24°`）＋低速しっぽを実行。途中で「ストップ」「やめて」「終わり」により中断可能。
+  - 初回テストで `LED_HOLD_SEC = 3.0` により再生途中で `cyan 0.7` に戻っていたため、`LedController.set_event(key, hold_sec=...)` を追加し、役ごとの色（`center`=ピンク、`left`=緑、`right`=黄、オチ=`ピンク高速点滅`）を `hold_sec=15.0〜20.0` で再生中ずっと保持するよう修正。
+- **サゲ（落ち）設計プロンプト＋ネタ帳（`RakugoNotebook`）**:
+  - 平凡なツッコミ終わりを防ぐため、JSON 先頭で `"sageru"`（掛詞・伏線回収・勘違いの二重構造）を設計させてからセリフを書かせる形式へ変更。実機で `「賢いロボット」`（`gemini-4-helium`, `2.15s`）や `「最新型の番犬」`（`gemini-4-carbon`, `8.20s` → 「新しい家族として登録しました。」）、`「宿題の助っ人」`（`gemini-4-helium`, `4.04s`）のサゲを確認。
+  - ローカルネタ帳（`~/.config/tacopi/rakugo_netacho.json`, `0600`）を実装し、起動直後・終演後に裏スレッドで未上演 `2` 本まで自動補充。上演時は **`0.00s` 即開始**。
+  - `gemini-4-carbon` が `maxOutputTokens=900` で空応答（`Expecting value: char 0`）になったケースを受け、`prefer_carbon=True` 時は **`maxOutputTokens=16384`・`thinkingLevel="low"`・`timeout=60.0s`・`thought` パート除外**へ引き上げ（非 carbon は `4096`）。
+- **Jev オフ運用＋ローカル安全対策（`is_filler_only()`）**:
+  - 実測ログで Jev 呼び出しが計 `314` 回に達していたため、`--enable-jev` なしで起動。相槌・ノイズ（「うん。」「で。」「あー」「えーと」等）をローカル除外する `is_filler_only()` を追加し、`should_allow_gemini_action()` も Jev 無効時を含め Gemini 単独の `stand` / `forward` / `back` / `left` / `right` を常時抑止するよう強化。
+- **現在日時・時刻・曜日の注入（`GeminiBrain._now_context_ja()`）**:
+  - 通常の会話（`reply()`）のシステムプロンプトへ毎回 `現在日時: YYYY年M月D日(曜) HH:MM（時間帯）` を注入し、「今何時？」「今日何曜日？」へ正確に答えられるようにしました。
+
+※ 室内の画像・音声・APIキー・1Password 参照・独自ボイスID・接続先情報・個人名／顔特徴量／声紋データ・ネタ帳JSONはリポジトリに含めていません。
