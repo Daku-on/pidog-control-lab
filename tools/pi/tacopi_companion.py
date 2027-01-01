@@ -229,6 +229,76 @@ def should_allow_gemini_action(
         return jev_action == action and jev_action_conf >= 0.40
     return True
 
+
+ACTION_LABELS = {
+    "forward": "前に進む",
+    "back": "後ろに下がる",
+    "left": "左に曲がる",
+    "right": "右に曲がる",
+    "stop": "止まる",
+    "stand": "立つ",
+    "sit": "お座り",
+    "lie": "伏せ",
+    "paw": "お手",
+    "okawari": "おかわり",
+    "high_five": "ハイタッチ",
+    "beg": "ちょうだいポーズ",
+    "stretch": "伸び",
+    "push_up": "腕立て",
+    "scratch": "かきかき",
+    "twist": "ダンス",
+    "lick_hand": "なめなめ",
+    "feet_shake": "足ぶるぶる",
+    "doze_off": "うとうと",
+    "sploot": "ごろん",
+    "attack": "威嚇",
+    "howling": "遠吠え",
+    "surprise": "びっくり",
+    "nod": "うなずく",
+    "shake_head": "首振り",
+    "think": "首かしげ",
+    "fluster": "あわあわ",
+    "alert": "きょろきょろ",
+    "head_up": "頭を上げる",
+    "head_down": "頭を下げる",
+    "head_center": "正面に戻す",
+    "wag": "しっぽ",
+    "praise": "いいこ喜び",
+}
+
+
+def classify_jev_action(j_r, j_rc, j_a, j_ac):
+    """Jev の動作判定を execute / confirm / none に仕分ける（低信頼度時は聞き返す）。"""
+    if j_r != "action" or j_a not in COMMAND_REPLIES:
+        return "none"
+    if j_a == "stop" and j_ac >= 0.55:
+        return "execute"
+    if j_rc >= 0.55 and j_ac >= 0.55:
+        return "execute"
+    if (j_ac >= 0.55 and j_rc < 0.55) or (j_rc >= 0.55 and j_ac >= 0.35):
+        return "confirm"
+    return "none"
+
+
+def parse_confirm_reply(text):
+    """聞き返し確認に対する肯定/否定の返答を判定する。"""
+    clean = re.sub(r"[。、！？!?\s,.…・〜ー～]+$", "", str(text or "").strip())
+    if not clean:
+        return None
+    if clean in (
+        "はい", "うん", "そう", "そうそう", "そうだよ", "そうやで",
+        "お願い", "おねがい", "よろしく", "オッケー", "おっけー",
+        "ok", "OK", "やって", "して", "それで",
+    ):
+        return "yes"
+    if clean in (
+        "いいえ", "ううん", "ちがう", "違う", "ちゃう", "ちゃうで",
+        "ちがうよ", "違うよ", "いや", "やめて", "キャンセル",
+        "ちがうって", "違うって", "ない", "なし",
+    ):
+        return "no"
+    return None
+
 COMMAND_REPLIES = {
     "forward": ("前に進むでー。", "VOICE_OK", True),
     "back": ("後ろに下がるで。", "VOICE_OK", False),
@@ -511,7 +581,7 @@ def parse_voice_command(text):
         return "think"
     if any(k in clean for k in ("なめなめ", "ペロペロ", "ぺろぺろ", "なめて", "舐めて")):
         return "lick_hand"
-    if any(k in clean for k in ("ふせ", "伏せ", "伏せて", "ふせて", "ねて", "寝て")):
+    if any(k in clean for k in ("ふせ", "伏せ", "伏せて", "ふせて", "ねて", "寝て")) or clean in ("布施", "フセ"):
         return "lie"
     if any(k in clean for k in ("おかわり", "お代わり", "お替わり", "お替り")):
         return "okawari"
@@ -542,7 +612,7 @@ def parse_voice_command(text):
     if any(k in clean for k in ("いいこ", "いい子", "良い子", "よいこ", "おりこう", "お利口", "よしよし", "えらい", "偉い", "かしこい", "賢い")):
         if not any(ng in clean for ng in ("ない", "じゃな")):
             return "praise"
-    if any(k in clean for k in ("しっぽふって", "しっぽ振って", "尻尾振って", "しっぽをふって", "しっぽを振って")) or clean in ("しっぽ", "尻尾"):
+    if any(k in clean for k in ("しっぽふって", "しっぽ振って", "尻尾振って", "シッポ振って", "しっぽをふって", "しっぽを振って", "シッポを振って")) or clean in ("しっぽ", "尻尾", "シッポ"):
         return "wag"
     return None
 
@@ -574,7 +644,7 @@ class MotionController:
                 and self.active_source == "idle"
             )
 
-    def wait_idle_done(self, timeout=4.5):
+    def wait_idle_done(self, timeout=5.5):
         """アイドル動作の自然完了を短時間だけ待つ（首の向きを崩さず声掛けコマンドへ引き継ぐ）。"""
         with self.lock:
             if (
@@ -644,6 +714,8 @@ class MotionController:
                 "--right-scale",
                 str(self.args.right_scale),
             ]
+            if source == "idle":
+                cmd.append("--quiet")
             print(f"MOTION 開始: {' '.join(cmd[1:])}", flush=True)
             self.active_action = action
             self.active_source = source
@@ -684,7 +756,7 @@ class MotionController:
                 self.last_motion_end = monotonic()
         if self.stop_event.is_set():
             return
-        if result_line.startswith(("RESULT=obstacle", "RESULT=stopped", "RESULT=need_posture", "RESULT=voltage_low", "RESULT=error")):
+        if result_line.startswith(("RESULT=obstacle", "RESULT=stopped", "RESULT=need_posture", "RESULT=tipped", "RESULT=voltage_low", "RESULT=error")):
             wait_until = monotonic() + 5.0
             while self.reactor.is_speaking() and monotonic() < wait_until and not self.stop_event.is_set():
                 sleep(0.1)
@@ -696,6 +768,13 @@ class MotionController:
             self.reactor.voice_event(
                 "(姿勢確認)",
                 "まだ姿勢がわからへんから、先に『伏せ』か『お座り』か『立って』って教えてな。",
+                "VOICE_WARN",
+                False,
+            )
+        elif result_line.startswith("RESULT=tipped"):
+            self.reactor.voice_event(
+                "(転倒検知)",
+                "ちょっと転んでるみたいやから、まっすぐ起こしてからもう一回言ってな！",
                 "VOICE_WARN",
                 False,
             )
@@ -1629,6 +1708,33 @@ def elevenlabs_tts_play(
     )
 
 
+def min_jerk(t):
+    """始点・終点の速度と加速度を0にする5次多項式イージング。"""
+    t = max(0.0, min(1.0, float(t)))
+    return t * t * t * (10.0 + t * (-15.0 + 6.0 * t))
+
+
+def build_wag_angles(big=False, dt=0.020):
+    """しっぽサーボ(P9)のギア音と切り返し音を抑える超低速 minimum-jerk 補間角度列。"""
+    if big:
+        waypoints = (0.0, 22.0, -22.0, 22.0, 0.0)
+        half_steps = max(10, round(0.60 / dt))
+        full_steps = max(20, round(1.20 / dt))
+    else:
+        waypoints = (0.0, 14.0, -14.0, 0.0)
+        half_steps = max(10, round(0.60 / dt))
+        full_steps = max(20, round(1.20 / dt))
+    angles = []
+    for idx in range(len(waypoints) - 1):
+        a = waypoints[idx]
+        b = waypoints[idx + 1]
+        steps = half_steps if (idx == 0 or idx == len(waypoints) - 2) else full_steps
+        for j in range(1, steps + 1):
+            f = min_jerk(j / steps)
+            angles.append(a + f * (b - a))
+    return angles
+
+
 class Reactor:
     def __init__(
         self,
@@ -1761,15 +1867,11 @@ class Reactor:
 
             if self.tail is None:
                 self.tail = Servo(9)
-            seq = (
-                (0, 40, -40, 40, -40, 40, -40, 40, -40, 0)
-                if big
-                else (0, 22, -22, 22, -22, 0)
-            )
-            dt = 0.09 if big else 0.12
-            for ang in seq:
+            dt = 0.020
+            for ang in build_wag_angles(big=big, dt=dt):
+                t0 = monotonic()
                 self.tail.angle(ang)
-                sleep(dt)
+                sleep(max(0.0, dt - (monotonic() - t0)))
         except Exception as exc:
             print(f"しっぽ停止: {exc}", flush=True)
         finally:
@@ -2749,7 +2851,7 @@ def battery_loop(stop_event, reactor, motion, enroll=None, brain=None, interval=
             reactor.voice_event(f"(電池:{v:.2f}V)", text, led, big_wag)
 
 
-def idle_loop(stop_event, reactor, motion, idle_min=22.0, idle_max=45.0, enroll=None):
+def idle_loop(stop_event, reactor, motion, idle_min=45.0, idle_max=90.0, enroll=None):
     """静かなときにたまに自動で きょろきょろ・首かしげ・しっぽ・うとうと する。"""
     next_wait = random.uniform(idle_min, idle_max)
     print(f"アイドル挙動ON (間隔 {idle_min:.0f}〜{idle_max:.0f}s)", flush=True)
@@ -2781,7 +2883,7 @@ def idle_loop(stop_event, reactor, motion, idle_min=22.0, idle_max=45.0, enroll=
         next_wait = random.uniform(idle_min, idle_max)
 
 
-def face_watch_loop(stop_event, reactor, motion, face_matcher, interval=2.5, cooldown=90.0, enroll=None, brain=None):
+def face_watch_loop(stop_event, reactor, motion, face_matcher, interval=1.5, cooldown=90.0, enroll=None, brain=None):
     """定期的にカメラをローカル照合し、登録人物への挨拶（＋任意で未登録の顔へ登録声かけ）を行う。"""
     instant_thr = max(face_matcher.threshold + 0.06, 0.43)
     print(
@@ -2925,6 +3027,7 @@ def voice_loop_scribe(
 
     session = requests.Session()
     shiritori = ShiritoriGame(brain=brain)
+    pending_confirm = None
     deep_lock = threading.Lock()
     deep_state = {"busy": False}
 
@@ -3106,11 +3209,38 @@ def voice_loop_scribe(
                                     enroll.handle_utterance(text, pcm)
                                     continue
                                 if wants_manual_enroll(text):
+                                    pending_confirm = None
                                     enroll.start(trigger="manual")
                                     continue
+                            if pending_confirm is not None:
+                                if monotonic() - pending_confirm["ts"] > 12.0:
+                                    pending_confirm = None
+                                else:
+                                    c_ans = parse_confirm_reply(text)
+                                    if c_ans == "yes":
+                                        c_act = pending_confirm["action"]
+                                        pending_confirm = None
+                                        if c_act != "stop" and motion and motion.is_idle_busy():
+                                            motion.wait_idle_done(timeout=5.5)
+                                        if motion and motion.enabled:
+                                            started = motion.trigger(c_act)
+                                            if started:
+                                                reactor.voice_event(text, *get_command_reply(c_act, active_role))
+                                        continue
+                                    elif c_ans == "no":
+                                        pending_confirm = None
+                                        reactor.voice_event(
+                                            text,
+                                            "承知しました、やめておきますね。" if active_role == "guest" else "わかったで、やめとくね。",
+                                            "VOICE_LISTEN",
+                                            False,
+                                        )
+                                        continue
+                                    else:
+                                        pending_confirm = None
                             if cmd_act is not None and not (shiritori.active and cmd_act == "stop"):
                                 if cmd_act != "stop" and motion.is_idle_busy():
-                                    motion.wait_idle_done(timeout=4.5)
+                                    motion.wait_idle_done(timeout=5.5)
                                 started = motion.trigger(cmd_act)
                                 if started:
                                     reactor.voice_event(text, *get_command_reply(cmd_act, active_role))
@@ -3207,7 +3337,7 @@ def voice_loop_scribe(
                                 )
                             elif face_matcher is not None and wants_face_check(text, face_matcher.known_names):
                                 if motion and motion.is_idle_busy():
-                                    motion.wait_idle_done(timeout=4.5)
+                                    motion.wait_idle_done(timeout=5.5)
                                 if reactor.find_busy or (motion and motion.is_busy()):
                                     reactor.voice_event(text, "今ちょうど動いてるから、ちょっと待ってな。", "VOICE_LISTEN", False)
                                     continue
@@ -3272,7 +3402,7 @@ def voice_loop_scribe(
                                 find_tgt = extract_find_target(text) if enable_vision else None
                                 if find_tgt is not None:
                                     if motion and motion.is_idle_busy():
-                                        motion.wait_idle_done(timeout=4.5)
+                                        motion.wait_idle_done(timeout=5.5)
                                     if reactor.find_busy or (motion and motion.is_busy()):
                                         reactor.voice_event(text, "今探してるとこやで、ちょっと待ってな。", "VOICE_LISTEN", False)
                                         continue
@@ -3303,18 +3433,31 @@ def voice_loop_scribe(
                                             print(f"SHIRITORI 開始 (JEV) expected={shiritori.expected}", flush=True)
                                             reactor.voice_event(text, *reply)
                                             continue
-                                        if (
-                                            motion
-                                            and motion.enabled
-                                            and j_r == "action"
-                                            and j_a in COMMAND_REPLIES
-                                            and j_ac >= 0.55
-                                        ):
+                                        jev_act_mode = (
+                                            classify_jev_action(j_r, j_rc, j_a, j_ac)
+                                            if (motion and motion.enabled)
+                                            else "none"
+                                        )
+                                        if jev_act_mode == "execute":
                                             if j_a != "stop" and motion.is_idle_busy():
-                                                motion.wait_idle_done(timeout=4.5)
+                                                motion.wait_idle_done(timeout=5.5)
                                             started = motion.trigger(j_a)
                                             if started:
                                                 reactor.voice_event(text, *get_command_reply(j_a, active_role))
+                                            continue
+                                        if jev_act_mode == "confirm":
+                                            pending_confirm = {"action": j_a, "ts": monotonic()}
+                                            act_label = ACTION_LABELS.get(j_a, j_a)
+                                            ask_msg = (
+                                                f"すみません、「{act_label}」でしょうか？よろしければ「はい」と教えてください。"
+                                                if active_role == "guest"
+                                                else f"ごめんな、「{act_label}」ってこと？そうなら「はい」って言ってな。"
+                                            )
+                                            print(
+                                                f"JEV 確認待ち: action={j_a} route_conf={j_rc:.2f} act_conf={j_ac:.2f}",
+                                                flush=True,
+                                            )
+                                            reactor.voice_event(text, ask_msg, "VOICE_LISTEN", False)
                                             continue
                                         jev_route = j_r
                                         jev_action = j_a
@@ -3461,7 +3604,7 @@ def main():
     p.add_argument("--enable-vision", action="store_true", help="CSIカメラ画像認識(Gemini Vision)を有効化")
     p.add_argument("--enable-face", action="store_true", help="完全ローカル顔認識(YuNet+SFace)を有効化")
     p.add_argument("--face-profile", default=str(Path.home() / ".config" / "tacopi" / "face_owner.json"))
-    p.add_argument("--face-interval", type=float, default=2.5)
+    p.add_argument("--face-interval", type=float, default=1.5)
     p.add_argument("--face-cooldown", type=float, default=90.0)
     p.add_argument("--face-threshold", type=float, default=None)
     p.add_argument("--enable-speaker", action="store_true", help="完全ローカル話者認識(sherpa-onnx CAM++)による敬語/タメ口・呼び名自動切替を有効化")
@@ -3474,8 +3617,8 @@ def main():
     p.add_argument("--battery-crit", type=float, default=7.15)
     p.add_argument("--battery-jump", type=float, default=0.18)
     p.add_argument("--enable-idle", action="store_true", help="静かなときの自律アイドル挙動を有効化")
-    p.add_argument("--idle-min", type=float, default=22.0)
-    p.add_argument("--idle-max", type=float, default=45.0)
+    p.add_argument("--idle-min", type=float, default=45.0)
+    p.add_argument("--idle-max", type=float, default=90.0)
     p.add_argument("--right-scale", type=float, default=0.915)
     p.add_argument("--walk-deg", type=float, default=6.0)
     p.add_argument("--walk-dt", type=float, default=0.020)

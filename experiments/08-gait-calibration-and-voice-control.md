@@ -238,4 +238,23 @@ SunFounder 公式 `preset_actions.py` / `actions_dictionary.py` をベースに�
 - **新 USB マイク（`CARD=Microphone`）での既存声紋確認**:
   - 旧マイク（`CARD=Device`）で録音した声紋プロファイルのまま、再登録なしで **`matched=True, score=0.702, sec=0.027, voiced=1.23s, 142ms`**（閾値 `0.450`）で一致することを確認。同時に顔認識も `score=0.713` で一致。
 
+## 18. サーボ静音化（minimum-jerk 補間）・低信頼度聞き返し・安全復帰3ステップ・顔認識応答改善
+
+実機運用で見つかった音・誤爆・転倒復帰・体感遅延を [tacopi_action.py](../tools/pi/tacopi_action.py) と [tacopi_companion.py](../tools/pi/tacopi_companion.py) で改善しました。
+
+- **しっぽの補間化＆超低速化（`min_jerk()` / `build_wag_angles()`）**:
+  - 補間ゼロで一気に `±80°`（`big`）/ `±44°`（`small`）ジャンプしていた `_do_wag()` を、`20ms`（50Hz）刻みの 5 次多項式（minimum-jerk: 始点・終点の速度・加速度が0）補間へ変更。
+  - 実機調整を経て、`small`（アイドル等）は **`±14°` / 1往復 / 最大 `44°/s`（`0.87°/20ms`, `2.40s`）**、`big`（嬉しいとき・音声「しっぽ」等）は **`±22°` / 1.5往復 / 最大 `69°/s`（`1.37°/20ms`, `3.60s`）** に落ち着きました。
+- **首動作・脚遷移の minimum-jerk 化と `--quiet` モード**:
+  - `tacopi_action.py` の `h_move()` と `transition()` を `cos` 補間から `min_jerk()` へ置換。`--quiet` フラグを追加し、`source="idle"` の首動作では振り幅 `0.78×`・ステップ数 `1.35×` でさらに静音化（`wait_idle_done` も `5.5s` へ延長）。
+- **Jev 低信頼度アクションの聞き返し（`classify_jev_action()` / `pending_confirm`）**:
+  - 「しっぽ」→ STT「十歩。」→ `Jev route=action(0.38), act=forward(0.90)` で前進した誤爆を受け、`route_conf` と `act_conf` の両方を確認するよう変更。
+  - 片方だけ低信頼度のときは実行せず、`12s` 有効の聞き返し確認（`「はい」` 等で実行、`「ちがう」` 等で中止、別発話は新発話優先、`stop` は即実行、`guest` 時は敬語）へ移行。併せて `parse_voice_command()` にカタカナ `「シッポ」` と単独 `「布施」` / `「フセ」` → `lie`（「東大阪の布施」等の文には非反応）を追加。
+- **不安定姿勢からの安全復帰3ステップ（`is_tipped_pose()` / `apply_pose_sym_pairs()`）**:
+  - `prev_mode=unknown/moving` から1本ずつ `0.30s` 間隔で `SIT_ANGLES` へ送って横倒れ（`pose=(+69.3, +4.2)`）のまま `sitting` 保存された問題に対応。
+  - 動作前・伏せ後・お座り後に IMU（`norm` / `raw_x` / `roll` / `pitch`）で転倒判定し、転倒時は `RESULT=tipped` で `mode="unknown"` のまま中止・通知。起立可能時は **前付根(0,2) → 後付根(4,6) → 前ひざ(1,3) → 後ひざ(5,7)** の左右対称ペアで必ず低重心の `LIE_ANGLES` を経由し、`min_jerk` 補間で `伏せ → お座り（→ 立ち）` へ遷移するように修正。
+- **顔認識の体感遅延改善**:
+  - 推論自体（`142〜146ms`）は不変だが、`IDLE alert --quiet` / `think --quiet` とそのサーボ音由来の空 `Scribe` が `face_watch_loop` をスキップさせていたため、**`--face-interval` を `2.5s → 1.5s`**、**`--idle-min/max` を `22〜45s → 45〜90s`** に調整。
+  - 実機ログで無駄なアイドル動作・空 `Scribe` 割り込みゼロ、2人連続一発一致（`147ms`, `score=0.589 / sec=0.223` → `145ms`, `score=0.548 / sec=0.218`）、遠景 `conf=0.89, box=(0.12, 0.14)` の安全スルーを確認しました。
+
 ※ 室内の画像・音声・APIキー・1Password 参照・独自ボイスID・接続先情報・個人名／顔特徴量／声紋データはリポジトリに含めていません。

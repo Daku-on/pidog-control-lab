@@ -67,6 +67,28 @@ HEAD_PINS = (4, 6, 5)  # yaw, roll, pitch
 HEAD_PITCH_OFFSET = 45.0  # pidog.py と同じく P5 の基準は +45° (範囲 0..+75°)
 
 
+def min_jerk(t):
+    """始点・終点の速度と加速度を0にする5次多項式イージング。"""
+    t = max(0.0, min(1.0, float(t)))
+    return t * t * t * (10.0 + t * (-15.0 + 6.0 * t))
+
+
+def is_tipped_pose(raw_x, roll, pitch, ref_r, ref_p, norm, max_roll=45.0, max_pitch=45.0):
+    """IMUから横倒れ・仰向け・異常値を判定する。"""
+    if not (8000 < norm < 48000) or raw_x >= 0:
+        return True
+    return abs(ref_r - roll) > max_roll or abs(ref_p - pitch) > max_pitch
+
+
+def apply_pose_sym_pairs(servos, angles, check_power, dt=0.18):
+    """左右対称ペア（前付根→後付根→前ひざ→後ひざ）で同時に揃え、片脚蹴り転倒を防ぐ。"""
+    for i, j in ((0, 2), (4, 6), (1, 3), (5, 7)):
+        servos[i].angle(angles[i])
+        servos[j].angle(angles[j])
+        check_power()
+        sleep(dt)
+
+
 def read_head_offsets():
     conf = w.Path.home() / ".config" / "pidog" / "pidog.conf"
     if conf.exists():
@@ -189,6 +211,7 @@ def main():
     p.add_argument("--left-scale", type=float, default=1.0)
     p.add_argument("--right-scale", type=float, default=0.915)
     p.add_argument("--no-sonar", action="store_true")
+    p.add_argument("--quiet", action="store_true", help="アイドル時など首動作を控えめ・低速にする")
     args = p.parse_args()
 
     if not (0.3 <= args.left_scale <= 1.2 and 0.3 <= args.right_scale <= 1.2):
@@ -316,46 +339,55 @@ def main():
                 check_power()
                 sleep(0.05)
 
-            def h_move(a, b, n=18, dt=0.022):
+            step_scale = 1.35 if args.quiet else 1.0
+            amp_scale = (
+                0.78
+                if args.quiet and args.action in ("nod", "shake_head", "think", "fluster", "alert")
+                else 1.0
+            )
+
+            def h_move(a, b, n=20, dt=0.020):
+                b_s = [v * amp_scale for v in b]
+                n_eff = max(6, round(n * step_scale))
                 a_c = clamp_head(*a, offsets)
-                b_c = clamp_head(*b, offsets)
-                for j in range(1, n + 1):
+                b_c = clamp_head(*b_s, offsets)
+                for j in range(1, n_eff + 1):
                     if stop_requested:
-                        return b
+                        return b_s
                     t0 = monotonic()
-                    f = (1 - cos(pi * j / n)) / 2
+                    f = min_jerk(j / n_eff)
                     for hs, x, y in zip(h_servos, a_c, b_c):
                         hs.angle(x + f * (y - x))
-                    if j % 6 == 0 or j == n:
+                    if j % 6 == 0 or j == n_eff:
                         check_power()
                     sleep(max(0.0, dt - (monotonic() - t0)))
-                return b
+                return b_s
 
             cur_h = [0.0, 0.0, 0.0]
             if args.action == "nod":
                 for _ in range(3):
-                    cur_h = h_move(cur_h, [0.0, 0.0, 14.0], 12, 0.020)
-                    cur_h = h_move(cur_h, [0.0, 0.0, -18.0], 14, 0.020)
+                    cur_h = h_move(cur_h, [0.0, 0.0, 14.0], 14, 0.020)
+                    cur_h = h_move(cur_h, [0.0, 0.0, -18.0], 16, 0.020)
             elif args.action == "shake_head":
                 for _ in range(3):
-                    cur_h = h_move(cur_h, [-26.0, 0.0, 0.0], 14, 0.020)
-                    cur_h = h_move(cur_h, [26.0, 0.0, 0.0], 16, 0.020)
+                    cur_h = h_move(cur_h, [-26.0, 0.0, 0.0], 18, 0.020)
+                    cur_h = h_move(cur_h, [26.0, 0.0, 0.0], 22, 0.020)
             elif args.action == "think":
-                cur_h = h_move(cur_h, [18.0, -18.0, 12.0], 22, 0.022)
+                cur_h = h_move(cur_h, [18.0, -18.0, 12.0], 24, 0.020)
                 sleep(1.2)
-                cur_h = h_move(cur_h, [-18.0, 18.0, 12.0], 28, 0.022)
+                cur_h = h_move(cur_h, [-18.0, 18.0, 12.0], 32, 0.020)
                 sleep(0.9)
             elif args.action == "fluster":
                 for _ in range(5):
-                    cur_h = h_move(cur_h, [-14.0, 0.0, 0.0], 8, 0.018)
-                    cur_h = h_move(cur_h, [14.0, 0.0, 0.0], 8, 0.018)
+                    cur_h = h_move(cur_h, [-14.0, 0.0, 0.0], 11, 0.020)
+                    cur_h = h_move(cur_h, [14.0, 0.0, 0.0], 11, 0.020)
             elif args.action == "alert":
-                cur_h = h_move(cur_h, [0.0, 0.0, 12.0], 18, 0.022)
-                cur_h = h_move(cur_h, [28.0, 0.0, 6.0], 20, 0.020)
+                cur_h = h_move(cur_h, [0.0, 0.0, 12.0], 20, 0.020)
+                cur_h = h_move(cur_h, [28.0, 0.0, 6.0], 24, 0.020)
                 sleep(0.75)
-                cur_h = h_move(cur_h, [-28.0, 0.0, 6.0], 26, 0.020)
+                cur_h = h_move(cur_h, [-28.0, 0.0, 6.0], 30, 0.020)
                 sleep(0.75)
-                h_move(cur_h, [0.0, 0.0, 0.0], 18, 0.022)
+                h_move(cur_h, [0.0, 0.0, 0.0], 20, 0.020)
             elif args.action == "head_up":
                 cur_h = h_move(cur_h, [0.0, 0.0, 20.0], 22, 0.022)
                 sleep(0.25)
@@ -453,7 +485,7 @@ def main():
                 if allow_abort and stop_requested:
                     raise w.Halt("停止指示")
                 t0 = monotonic()
-                f = (1 - cos(pi * j / n)) / 2
+                f = min_jerk(j / n)
                 row = [x + f * (y - x) for x, y in zip(a, b)]
                 for s, ang in zip(servos, row):
                     s.angle(ang)
@@ -468,34 +500,46 @@ def main():
             "sit",
             *(a for a in TRICK_ACTIONS if a not in ("push_up", "attack")),
         )
+        def read_pose_state():
+            raw_v = rig.raw()
+            norm_v = hypot(*raw_v)
+            r_v, p_v = w.control.inclination(*raw_v)
+            return raw_v, norm_v, r_v, p_v
+
         if prev_mode in ("unknown", "moving"):
-            # 再起動・中断直後は要求された姿勢（伏せ/お座り/立位）だけへゆっくり直接揃えて静止確認する
+            # 再起動・中断直後はIMUで横倒れを確認し、左右対称ペアの伏せ(低重心)を経由して安全に復帰する
+            raw0, norm0, r0, p0 = read_pose_state()
+            if is_tipped_pose(raw0[0], r0, p0, w.control.REFERENCE[0], w.control.REFERENCE[1], norm0, 45.0, 45.0):
+                save_mode(boot, "unknown")
+                print(f"RESULT=tipped stage=pre pose=({r0:+.1f},{p0:+.1f}) norm={norm0:.0f}", flush=True)
+                return
+            apply_pose_sym_pairs(servos, LIE_ANGLES, check_power, dt=0.18)
+            wait_settled("init_lie", check_tilt=False)
+            raw1, norm1, r1, p1 = read_pose_state()
+            if is_tipped_pose(raw1[0], r1, p1, w.control.REFERENCE[0], w.control.REFERENCE[1], norm1, 30.0, 42.0):
+                save_mode(boot, "unknown")
+                print(f"RESULT=tipped stage=after_lie pose=({r1:+.1f},{p1:+.1f}) norm={norm1:.0f}", flush=True)
+                return
             if args.action == "lie":
-                for s, ang in zip(servos, LIE_ANGLES):
-                    s.angle(ang)
-                    check_power()
-                    sleep(0.30)
-                wait_settled("init_lie", check_tilt=False)
                 save_mode(boot, "lying")
                 th1, _ = read_throttled()
                 print(f"RESULT=completed action=lie min_V={min_v:.2f} {th1}", flush=True)
                 return
+            transition(LIE_ANGLES, SIT_ANGLES, 96, dt=0.026, check_tilt=False)
+            wait_settled("after_lie_to_sit", check_tilt=False)
+            raw2, norm2, r2, p2 = read_pose_state()
+            if is_tipped_pose(raw2[0], r2, p2, w.control.REFERENCE[0], w.control.REFERENCE[1], norm2, 30.0, 42.0):
+                save_mode(boot, "unknown")
+                print(f"RESULT=tipped stage=after_sit pose=({r2:+.1f},{p2:+.1f}) norm={norm2:.0f}", flush=True)
+                return
             if args.action == "sit":
-                for s, ang in zip(servos, SIT_ANGLES):
-                    s.angle(ang)
-                    check_power()
-                    sleep(0.30)
-                wait_settled("init_sit", check_tilt=False)
                 save_mode(boot, "sitting")
                 th1, _ = read_throttled()
                 print(f"RESULT=completed action=sit min_V={min_v:.2f} {th1}", flush=True)
                 return
             # stand
-            for s, ang in zip(servos, stand):
-                s.angle(ang)
-                check_power()
-                sleep(0.32)
-            wait_settled("init_stand", check_tilt=True)
+            transition(SIT_ANGLES, stand, 96, dt=0.026, check_tilt=False)
+            wait_settled("after_sit_to_stand", check_tilt=True)
             ep = check_pose(allow_bounce=False, check_tilt=True)
             if max(abs(ep[2]), abs(ep[3])) <= 8.0:
                 save_mode(boot, "standing")
@@ -504,19 +548,13 @@ def main():
 
         if prev_mode == "sitting":
             if sit_like or args.action == "lie":
-                for s, ang in zip(servos, SIT_ANGLES):
-                    s.angle(ang)
-                    check_power()
-                    sleep(0.06)
+                apply_pose_sym_pairs(servos, SIT_ANGLES, check_power, dt=0.08)
             else:
                 transition(SIT_ANGLES, stand, 96, dt=0.026, check_tilt=False)
                 wait_settled("after_sit_to_stand", check_tilt=True)
         elif prev_mode == "lying":
             if args.action == "lie":
-                for s, ang in zip(servos, LIE_ANGLES):
-                    s.angle(ang)
-                    check_power()
-                    sleep(0.06)
+                apply_pose_sym_pairs(servos, LIE_ANGLES, check_power, dt=0.08)
             else:
                 transition(LIE_ANGLES, SIT_ANGLES, 96, dt=0.026, check_tilt=False)
                 wait_settled("after_lie_to_sit", check_tilt=False)
@@ -524,10 +562,7 @@ def main():
                     transition(SIT_ANGLES, stand, 96, dt=0.026, check_tilt=False)
                     wait_settled("after_sit_to_stand", check_tilt=True)
         else:
-            for s, ang in zip(servos, stand):
-                s.angle(ang)
-                check_power()
-                sleep(0.16)
+            apply_pose_sym_pairs(servos, stand, check_power, dt=0.14)
             wait_settled("after_stand_align", check_tilt=True)
 
         if args.action == "stand":
