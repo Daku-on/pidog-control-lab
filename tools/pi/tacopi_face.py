@@ -277,6 +277,43 @@ class LocalFaceMatcher:
             self.profile = load_profile(self.profile_path)
             self._profile_sig = self._stat_sig()
 
+    def upsert_person(self, name, speak_name, role, feats):
+        """メモリ上の特徴量リストを既存プロファイルへアトミックに追加/更新する（元画像非保存）。"""
+        name = str(name).strip()
+        if not name or not feats:
+            raise ValueError("name と feats が必要です")
+        with self.lock:
+            prof = load_profile(self.profile_path)
+            thr = self.threshold_override if self.threshold_override is not None else (
+                prof["threshold"] if prof else DEFAULT_THRESHOLD
+            )
+            people = list(prof["people"]) if prof else []
+            existing = next((p for p in people if p["name"] == name), None)
+            if existing is not None:
+                merged = (existing["embeddings"] + list(feats))[-MAX_EMBEDDINGS_PER_PERSON:]
+                existing["embeddings"] = merged
+                existing["centroid"] = _compute_centroid(merged)
+                if speak_name:
+                    existing["speak_name"] = str(speak_name).strip()
+                if role:
+                    existing["role"] = str(role).strip()
+                count = len(merged)
+            else:
+                people.append(
+                    {
+                        "name": name,
+                        "speak_name": str(speak_name or "").strip(),
+                        "role": str(role or "guest").strip(),
+                        "embeddings": list(feats),
+                        "centroid": _compute_centroid(feats),
+                    }
+                )
+                count = len(feats)
+            save_profile(people, threshold=thr, profile_path=self.profile_path)
+            self.profile = load_profile(self.profile_path)
+            self._profile_sig = self._stat_sig()
+        return len(people), count
+
     def _detect_locked(self, img):
         h, w = img.shape[:2]
         self.detector.setInputSize((w, h))

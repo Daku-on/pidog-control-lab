@@ -1010,6 +1010,61 @@ class GeminiBrain:
         self.lock = threading.Lock()
         self.session = requests.Session()
 
+    def extract_name(self, text):
+        """自己紹介発話から表示名とTTS読みかなを取り出す（自動登録用）。"""
+        prompt = (
+            f"次の発話はロボットへの自己紹介です: 「{text}」\n"
+            "呼び名（敬称は発話にあれば維持、無ければ「さん」を付与）と、そのひらがな読み（speak_name）をJSONのみで返してください。"
+            '名前が読み取れない・相槌や拒否だけなら {"ok":false,"name":"","speak_name":""} を返してください。'
+            '例: 「田中です」-> {"ok":true,"name":"田中さん","speak_name":"たなかさん"} / '
+            '「けんじって呼んで」-> {"ok":true,"name":"けんじ","speak_name":"けんじ"} / '
+            '「鈴木と申します」-> {"ok":true,"name":"鈴木さん","speak_name":"すずきさん"}'
+        )
+        for model_name in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen"):
+            gen_cfg = {
+                "responseMimeType": "application/json",
+                "maxOutputTokens": 120,
+                "temperature": 0.0,
+            }
+            tc = self._thinking_config(model_name)
+            if tc is not None:
+                gen_cfg["thinkingConfig"] = tc
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model_name}:generateContent"
+            )
+            try:
+                resp = self.session.post(
+                    url,
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": self.api_key,
+                    },
+                    json={
+                        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                        "generationConfig": gen_cfg,
+                    },
+                    timeout=5,
+                )
+                if resp.status_code == 200:
+                    parts = (
+                        resp.json()
+                        .get("candidates", [{}])[0]
+                        .get("content", {})
+                        .get("parts", [])
+                    )
+                    data = json.loads("".join(p.get("text", "") for p in parts).strip())
+                    ok = bool(data.get("ok", False))
+                    nm = str(data.get("name", "")).strip()
+                    sp = str(data.get("speak_name", "")).strip() or nm
+                    if ok and nm and len(nm) <= 16:
+                        return True, nm, sp
+                    if not ok:
+                        return False, "", ""
+            except Exception:
+                continue
+        return False, "", ""
+
     def reading(self, text, expected=None):
         """漢字などの単語の読み候補をひらがなリストで返す（しりとり用）。"""
         prompt = (
@@ -1799,7 +1854,540 @@ def run_find_scan(target, user_text, brain, reactor, motion, stop_event):
         reactor.last_activity = monotonic()
 
 
-def idle_loop(stop_event, reactor, motion, idle_min=22.0, idle_max=45.0):
+def wants_manual_enroll(text):
+    clean = normalize_text(text)
+    if not clean:
+        return False
+    return any(
+        k in clean
+        for k in (
+            "新しい人", "あたらしいひと", "登録して", "とうろくして",
+            "顔覚えて", "かおおぼえて", "顔登録", "かおとうろく",
+            "名前覚えて", "なまえおぼえて", "自己紹介", "じこしょうかい",
+        )
+    )
+
+
+def fallback_extract_name(text):
+    clean = normalize_text(text)
+    if not clean:
+        return False, "", ""
+    m = re.match(
+        r"^(?:ぼくは|僕は|私は|わたしは|俺は|おれは)?(.{1,10}?)(?:です|っていいま|といいます|って呼んで|とよんで|やで|だよ|だよー|だ|っす)$",
+        clean,
+    )
+    cand = m.group(1) if m else clean
+    cand = cand.strip("、。 ")
+    if not cand or len(cand) > 10 or cand in ("うん", "はい", "いいえ", "いや", "えーと", "あ", "こんにちは", "おはよう"):
+        return False, "", ""
+    if not cand.endswith(("さん", "ちゃん", "くん", "様", "社長", "先生", "部長", "室長", "CTO", "CFO", "CEO")):
+        cand = f"{cand}さん"
+    return True, cand, cand
+
+
+def parse_yes_no(text):
+    clean = normalize_text(text).lower()
+    if not clean:
+        return None
+    if any(k in clean for k in ("いいえ", "いや", "だめ", "ダメ", "無理", "むり", "やめて", "やめとく", "キャンセル", "覚えなくて", "おぼえなくて", "また今度", "またこんど", "いいや", "結構", "けっこう", "no")):
+        return False
+    if any(k in clean for k in ("いいよ", "いいです", "うん", "はい", "お願い", "おねがい", "どうぞ", "オッケー", "おっけー", "ok", "ええよ", "大丈夫", "だいじょうぶ", "覚えて", "おぼえて", "よろしく")):
+        return True
+    return None
+
+
+def parse_speech_style(text):
+    clean = normalize_text(text).lower()
+    if not clean:
+        return None
+    if any(k in clean for k in ("敬語", "けいご", "丁寧", "ていねい", "ですます", "さん付け", "フォーマル", "けーご", "英語")):
+        return "guest"
+    if any(k in clean for k in (
+        "タメ口", "ためぐち", "タメぐち", "ため口", "食べ口", "たべぐち",
+        "だめぐち", "ダメ口", "ためうち", "フランク", "ふらんく",
+        "友達", "ともだち", "カジュアル", "どっちでも", "おまかせ", "お任せ",
+        "いいよ", "何でも", "なんでも",
+    )):
+        return "owner"
+    return None
+
+
+def is_enroll_cancel(text):
+    clean = normalize_text(text).lower()
+    return any(k in clean for k in ("キャンセル", "やめて", "やめる", "もういい", "また今度", "またこんど", "中止"))
+
+
+class AutoEnrollSession:
+    """未登録の顔が近づいたとき（または手動トリガー）に同意確認つきで顔＋声紋を登録する。"""
+
+    TARGET_VOICED_SEC = 5.5
+    MIN_SAVE_VOICED_SEC = 1.8
+
+    def __init__(self, face_matcher, speaker_matcher, brain, reactor, motion, cooldown=60.0):
+        self.face_matcher = face_matcher
+        self.speaker_matcher = speaker_matcher
+        self.brain = brain
+        self.reactor = reactor
+        self.motion = motion
+        self.cooldown = float(cooldown)
+        self.lock = threading.Lock()
+        self.state = "idle"
+        self.state_ts = 0.0
+        self.cooldown_until = 0.0
+        self.name = ""
+        self.speak_name = ""
+        self.role = "guest"
+        self.retries = 0
+        self.voice_turns = 0
+        self.voiced_chunks = []
+        self.voiced_total = 0.0
+        self.capturing = False
+        self.face_saved = False
+
+    @property
+    def active(self):
+        with self.lock:
+            return self.state != "idle" or self.capturing
+
+    def can_auto_trigger(self):
+        with self.lock:
+            return (
+                self.state == "idle"
+                and not self.capturing
+                and monotonic() >= self.cooldown_until
+            )
+
+    def _reset(self, cooldown_sec=None):
+        cd = self.cooldown if cooldown_sec is None else float(cooldown_sec)
+        self.state = "idle"
+        self.state_ts = 0.0
+        self.name = ""
+        self.speak_name = ""
+        self.role = "guest"
+        self.retries = 0
+        self.voice_turns = 0
+        self.voiced_chunks.clear()
+        self.voiced_total = 0.0
+        self.face_saved = False
+        self.cooldown_until = monotonic() + cd
+
+    def _buffer_voice(self, pcm, step_label):
+        """横入りの既存登録話者を除外しつつ、発話の有音部分だけをメモリに追記する。"""
+        if self.speaker_matcher is None or not pcm:
+            return False, 0.0
+        try:
+            from tacopi_speaker import extract_voiced_samples, pcm_bytes_to_float32
+            import numpy as np
+
+            voiced, vsec = extract_voiced_samples(pcm_bytes_to_float32(pcm))
+            if vsec < 0.30:
+                return False, 0.0
+            # 横からのアシスト音声（既存登録済みの別人）が混ざるのを防ぐ
+            if vsec >= 0.80 and self.speaker_matcher.people:
+                mres = self.speaker_matcher.match_pcm(pcm, min_voiced_sec=0.80)
+                if (
+                    mres.get("ok")
+                    and mres.get("matched")
+                    and mres.get("score", 0.0) >= max(self.speaker_matcher.threshold, 0.48)
+                    and mres.get("name") != self.name
+                ):
+                    print(
+                        f"AUTO ENROLL 横入り音声スキップ step={step_label} "
+                        f"other={mres.get('name')} score={mres['score']:.3f} voiced={vsec:.2f}s",
+                        flush=True,
+                    )
+                    return True, 0.0
+            with self.lock:
+                self.voiced_chunks.append(np.asarray(voiced, dtype=np.float32))
+                self.voiced_total += vsec
+                tot = self.voiced_total
+            print(
+                f"AUTO ENROLL 声バッファ加算 step={step_label} +{vsec:.2f}s total={tot:.2f}s",
+                flush=True,
+            )
+            return False, vsec
+        except Exception as exc:
+            print(f"AUTO ENROLL 声バッファ失敗: {exc}", flush=True)
+            return False, 0.0
+
+    def _finalize_buffered_voice(self, nm, sp, role):
+        """溜まった有音サンプルから声紋を抽出して保存し、元サンプルを即破棄する。"""
+        with self.lock:
+            chunks = list(self.voiced_chunks)
+            tot = self.voiced_total
+            self._reset(self.cooldown)
+        say_who = sp or nm
+        if not chunks or tot < self.MIN_SAVE_VOICED_SEC:
+            self.reactor.set_current_person(nm, say_who, role, "face")
+            msg = (
+                f"お顔はしっかり覚えましたよ！お声はまた今度お願いしますね、{say_who}。"
+                if role == "guest"
+                else f"お顔はしっかり覚えたで！お声はまた今度な、{say_who}。"
+            )
+            self.reactor.voice_event(f"(顔のみ登録:{nm})", msg, "VOICE_HAPPY", True)
+            return False
+        import numpy as np
+
+        merged = np.concatenate(chunks)
+        chunks.clear()
+        emb, voiced_sec = self.speaker_matcher.extract_embedding_from_samples(
+            merged, min_voiced_sec=self.MIN_SAVE_VOICED_SEC
+        )
+        del merged
+        if emb is None:
+            self.reactor.set_current_person(nm, say_who, role, "face")
+            msg = (
+                f"お顔はしっかり覚えましたよ！お声はまた今度お願いしますね、{say_who}。"
+                if role == "guest"
+                else f"お顔はしっかり覚えたで！お声はまた今度な、{say_who}。"
+            )
+            self.reactor.voice_event(f"(顔のみ登録:{nm})", msg, "VOICE_HAPPY", True)
+            return False
+        total_spk, cnt_spk = self.speaker_matcher.upsert_speaker(nm, sp, role, emb)
+        self.reactor.set_current_person(nm, say_who, role, "voice")
+        print(
+            f"AUTO ENROLL 声紋保存OK name={nm} role={role} voiced={voiced_sec:.2f}s count={cnt_spk} people={total_spk}",
+            flush=True,
+        )
+        msg = (
+            f"お顔もお声もバッチリ覚えました！これからよろしくお願いしますね、{say_who}。"
+            if role == "guest"
+            else f"お顔も声もバッチリ覚えたでー！これからよろしくな、{say_who}。"
+        )
+        self.reactor.voice_event(f"(顔+声紋登録完了:{nm})", msg, "VOICE_HAPPY", True)
+        return True
+
+    def start(self, trigger="auto"):
+        with self.lock:
+            if self.state != "idle" or self.capturing:
+                return False
+            self.state = "ask_name"
+            self.state_ts = monotonic()
+            self.retries = 0
+            self.voice_turns = 0
+            self.voiced_chunks.clear()
+            self.voiced_total = 0.0
+            self.name = ""
+            self.speak_name = ""
+            self.role = "guest"
+            self.face_saved = False
+        print(f"AUTO ENROLL 開始 trigger={trigger}", flush=True)
+        msg = (
+            "はじめましてやね！お名前教えてくれる？"
+            if trigger == "auto"
+            else "新しいお友達やな！お名前教えてくれる？"
+        )
+        self.reactor.voice_event(f"(登録開始:{trigger})", msg, "VOICE_LISTEN", False)
+        return True
+
+    def check_timeout(self):
+        finalize_args = None
+        msg = None
+        with self.lock:
+            if self.state == "idle" or self.capturing:
+                return
+            limit = 22.0 if self.state == "capture_voice" else 18.0
+            if monotonic() - self.state_ts < limit:
+                return
+            if self.state == "capture_voice" and self.face_saved:
+                finalize_args = (self.name, self.speak_name, self.role)
+            else:
+                msg = "また今度教えてな。"
+                self._reset(self.cooldown)
+        if finalize_args is not None:
+            print("AUTO ENROLL 声紋タイムアウト -> 溜まった分で確定", flush=True)
+            self._finalize_buffered_voice(*finalize_args)
+            return
+        if msg:
+            print(f"AUTO ENROLL タイムアウト -> {msg}", flush=True)
+            self.reactor.voice_event("(登録タイムアウト)", msg, "VOICE_LISTEN", False)
+
+    def _run_face_capture(self, name, speak_name, role):
+        try:
+            wait_until = monotonic() + 6.0
+            while self.reactor.is_speaking() and monotonic() < wait_until:
+                sleep(0.1)
+            sleep(0.6)
+            collected = []
+            for idx in range(3):
+                try:
+                    img_b = capture_csi_jpeg_bytes(timeout_ms=500)
+                    from tacopi_face import decode_image_bytes
+
+                    img = decode_image_bytes(img_b)
+                    feats, _face, conf, _hw = self.face_matcher.extract_embedding(
+                        img, require_single=True, include_mirror=True
+                    )
+                    print(f"AUTO ENROLL 顔撮影 {idx+1}/3 conf={conf:.3f}", flush=True)
+                    if conf >= 0.80:
+                        collected.extend(feats)
+                except Exception as exc:
+                    print(f"AUTO ENROLL 顔撮影 {idx+1}/3 スキップ: {exc}", flush=True)
+                if idx < 2:
+                    sleep(0.55)
+            if not collected:
+                with self.lock:
+                    self.capturing = False
+                    self._reset(15.0)
+                self.reactor.voice_event(
+                    "(顔登録失敗)",
+                    "お顔うまく撮れへんかったわぁ。もう一回正面を向いてな。",
+                    "VOICE_WARN",
+                    False,
+                )
+                return
+            total_people, cnt = self.face_matcher.upsert_person(name, speak_name, role, collected)
+            print(
+                f"AUTO ENROLL 顔保存OK name={name} role={role} count={cnt} people={total_people}",
+                flush=True,
+            )
+            say_who = speak_name or name
+            if self.speaker_matcher is not None:
+                with self.lock:
+                    already_enough = self.voiced_total >= self.TARGET_VOICED_SEC
+                    if not already_enough:
+                        self.capturing = False
+                        self.face_saved = True
+                        self.state = "capture_voice"
+                        self.state_ts = monotonic()
+                        self.retries = 0
+                        self.voice_turns = 0
+                if already_enough:
+                    self._finalize_buffered_voice(name, speak_name, role)
+                    with self.lock:
+                        self.capturing = False
+                    return
+                prompt = (
+                    f"お顔はバッチリ覚えました！あと少しお声も覚えたいので、好きな食べ物とかよかったら教えてくださいね。"
+                    if role == "guest"
+                    else f"お顔はバッチリ覚えたで！あと少しお声も覚えたいから、好きな食べ物とか教えてな。"
+                )
+                self.reactor.voice_event(f"(顔登録完了:{name})", prompt, "VOICE_OK", False)
+            else:
+                self.reactor.set_current_person(name, say_who, role, "face")
+                with self.lock:
+                    self.capturing = False
+                    self._reset(self.cooldown)
+                done_msg = (
+                    f"覚えました！これからよろしくお願いしますね、{say_who}。"
+                    if role == "guest"
+                    else f"覚えたでー！これからよろしくな、{say_who}。"
+                )
+                self.reactor.voice_event(f"(顔登録完了:{name})", done_msg, "VOICE_HAPPY", True)
+        except Exception as exc:
+            print(f"AUTO ENROLL 顔保存エラー: {exc}", flush=True)
+            with self.lock:
+                self.capturing = False
+                self._reset(20.0)
+            self.reactor.voice_event(
+                "(顔登録エラー)",
+                "うまく覚えられへんかったわぁ。また今度やってな。",
+                "VOICE_WARN",
+                False,
+            )
+
+    def handle_utterance(self, text, pcm):
+        with self.lock:
+            st = self.state
+            capturing = self.capturing
+        if capturing:
+            return True
+        if st == "idle":
+            return False
+        if st == "ask_name":
+            if is_enroll_cancel(text):
+                with self.lock:
+                    self._reset(self.cooldown)
+                self.reactor.voice_event(text, "了解やで！また今度な。", "VOICE_LISTEN", False)
+                return True
+            ok, nm, sp = (False, "", "")
+            if self.brain is not None:
+                ok, nm, sp = self.brain.extract_name(text)
+            if not ok:
+                ok, nm, sp = fallback_extract_name(text)
+            if not ok:
+                with self.lock:
+                    self.retries += 1
+                    give_up = self.retries >= 2
+                    if give_up:
+                        self._reset(self.cooldown)
+                    else:
+                        self.state_ts = monotonic()
+                msg = (
+                    "うまく聞き取れへんかったわぁ。また今度教えてな。"
+                    if give_up
+                    else "ごめんな、もう一回お名前だけ教えてくれる？"
+                )
+                self.reactor.voice_event(text, msg, "VOICE_LISTEN", False)
+                return True
+            existing_names = set(self.face_matcher.known_names) if self.face_matcher else set()
+            if nm in existing_names:
+                with self.lock:
+                    self._reset(self.cooldown)
+                self.reactor.voice_event(
+                    text,
+                    f"あ、{sp}やんか！もうちゃんと覚えてるでー。",
+                    "VOICE_HAPPY",
+                    True,
+                )
+                return True
+            with self.lock:
+                self.name = nm
+                self.speak_name = sp or nm
+                self.state = "ask_consent"
+                self.state_ts = monotonic()
+                self.retries = 0
+            self._buffer_voice(pcm, "ask_name")
+            self.reactor.voice_event(
+                text,
+                f"{sp}やな！今のお顔と声、覚えていいかな？",
+                "VOICE_LISTEN",
+                False,
+            )
+            return True
+
+        if st == "ask_consent":
+            ans = parse_yes_no(text)
+            if ans is False:
+                with self.lock:
+                    self._reset(self.cooldown)
+                self.reactor.voice_event(
+                    text,
+                    "了解やで！覚えへんから安心してな。",
+                    "VOICE_LISTEN",
+                    False,
+                )
+                return True
+            if ans is True:
+                self._buffer_voice(pcm, "ask_consent")
+                with self.lock:
+                    self.state = "ask_style"
+                    self.state_ts = monotonic()
+                    self.retries = 0
+                self.reactor.voice_event(
+                    text,
+                    "ありがとう！敬語とタメ口、どっちがいいかな？",
+                    "VOICE_OK",
+                    False,
+                )
+                return True
+            with self.lock:
+                self.retries += 1
+                give_up = self.retries >= 2
+                if give_up:
+                    self._reset(self.cooldown)
+                else:
+                    self.state_ts = monotonic()
+            msg = (
+                "また今度にしておくわぁ。"
+                if give_up
+                else "覚えていいなら『いいよ』って言ってな。"
+            )
+            self.reactor.voice_event(text, msg, "VOICE_LISTEN", False)
+            return True
+
+        if st == "ask_style":
+            if is_enroll_cancel(text):
+                with self.lock:
+                    self._reset(self.cooldown)
+                self.reactor.voice_event(text, "了解やで！また今度な。", "VOICE_LISTEN", False)
+                return True
+            role = parse_speech_style(text)
+            if role is None:
+                with self.lock:
+                    self.retries += 1
+                    if self.retries >= 2:
+                        role = "guest"
+                    else:
+                        self.state_ts = monotonic()
+                        self.reactor.voice_event(
+                            text,
+                            "『敬語』か『タメ口』か、どっちがいいかな？",
+                            "VOICE_LISTEN",
+                            False,
+                        )
+                        return True
+            self._buffer_voice(pcm, "ask_style")
+            with self.lock:
+                self.role = role
+                self.capturing = True
+                self.state_ts = monotonic()
+                nm, sp = self.name, self.speak_name
+            cue = (
+                "かしこまりました！カメラの方を見て2秒くらい待ってくださいね。"
+                if role == "guest"
+                else "了解やで！カメラの方を見て2秒くらい待っててな。"
+            )
+            self.reactor.voice_event(text, cue, "VOICE_OK", False)
+            threading.Thread(
+                target=self._run_face_capture,
+                args=(nm, sp, role),
+                daemon=True,
+            ).start()
+            return True
+
+        if st == "capture_voice":
+            if is_enroll_cancel(text) or any(k in normalize_text(text) for k in ("声はいい", "こえはいい", "スキップ")):
+                with self.lock:
+                    nm, sp, role = self.name, self.speak_name, self.role
+                    self._reset(self.cooldown)
+                say_who = sp or nm
+                self.reactor.set_current_person(nm, say_who, role, "face")
+                msg = (
+                    f"分かりました、お顔だけ覚えましたよ！これからよろしくお願いしますね、{say_who}。"
+                    if role == "guest"
+                    else f"了解やで、お顔だけ覚えたで！これからよろしくな、{say_who}。"
+                )
+                self.reactor.voice_event(text, msg, "VOICE_HAPPY", True)
+                return True
+            is_other, added = self._buffer_voice(pcm, "capture_voice")
+            with self.lock:
+                nm, sp, role = self.name, self.speak_name, self.role
+                tot = self.voiced_total
+                if not is_other and added > 0:
+                    self.voice_turns += 1
+                turns = self.voice_turns
+                self.state_ts = monotonic()
+            if is_other:
+                say_who = sp or nm
+                msg = (
+                    f"{say_who}ご本人のお声も聞かせてくださいね！"
+                    if role == "guest"
+                    else f"{say_who}ご本人の声も聞かせてな！"
+                )
+                self.reactor.voice_event(text, msg, "VOICE_LISTEN", False)
+                return True
+            if tot >= self.TARGET_VOICED_SEC or (turns >= 3 and tot >= self.MIN_SAVE_VOICED_SEC):
+                self._finalize_buffered_voice(nm, sp, role)
+                return True
+            if turns >= 3:
+                self._finalize_buffered_voice(nm, sp, role)
+                return True
+            if turns == 0:
+                msg = (
+                    "もう少し近くで話しかけてくださいね。"
+                    if role == "guest"
+                    else "もうちょっと近くで喋ってな。"
+                )
+            elif turns == 1:
+                msg = (
+                    "なるほどですね！今日はどんな1日でしたか？"
+                    if role == "guest"
+                    else "なるほどなぁ！きょうはどんな1日やった？"
+                )
+            else:
+                msg = (
+                    "そうなんですね！僕に何かしてほしいことはありますか？"
+                    if role == "guest"
+                    else "へぇー！たこぱいに何かしてほしいことある？"
+                )
+            self.reactor.voice_event(text, msg, "VOICE_LISTEN", False)
+            return True
+
+        return False
+
+
+def idle_loop(stop_event, reactor, motion, idle_min=22.0, idle_max=45.0, enroll=None):
     """静かなときにたまに自動で きょろきょろ・首かしげ・しっぽ・うとうと する。"""
     next_wait = random.uniform(idle_min, idle_max)
     print(f"アイドル挙動ON (間隔 {idle_min:.0f}〜{idle_max:.0f}s)", flush=True)
@@ -1810,7 +2398,7 @@ def idle_loop(stop_event, reactor, motion, idle_min=22.0, idle_max=45.0):
         quiet = monotonic() - reactor.last_activity
         if quiet < next_wait:
             continue
-        if reactor.is_speaking() or reactor.voice_busy or reactor.find_busy or motion.is_busy():
+        if reactor.is_speaking() or reactor.voice_busy or reactor.find_busy or motion.is_busy() or (enroll and enroll.active):
             continue
         mode = read_current_posture_mode()
         if mode == "lying":
@@ -1831,18 +2419,24 @@ def idle_loop(stop_event, reactor, motion, idle_min=22.0, idle_max=45.0):
         next_wait = random.uniform(idle_min, idle_max)
 
 
-def face_watch_loop(stop_event, reactor, motion, face_matcher, interval=2.5, cooldown=90.0):
-    """定期的にカメラをローカル照合し、登録人物を見つけたときだけ嬉しく挨拶する。"""
+def face_watch_loop(stop_event, reactor, motion, face_matcher, interval=2.5, cooldown=90.0, enroll=None):
+    """定期的にカメラをローカル照合し、登録人物への挨拶（＋任意で未登録の顔へ登録声かけ）を行う。"""
     instant_thr = max(face_matcher.threshold + 0.06, 0.43)
     print(
-        f"自動顔認識ON (people={len(face_matcher.people)} interval={interval:.1f}s cooldown={cooldown:.0f}s thr={face_matcher.threshold:.3f} instant={instant_thr:.3f})",
+        f"自動顔認識ON (people={len(face_matcher.people)} interval={interval:.1f}s cooldown={cooldown:.0f}s thr={face_matcher.threshold:.3f} instant={instant_thr:.3f} auto_enroll={enroll is not None})",
         flush=True,
     )
     person_state = {}
+    unseen_close_streak = 0
     while not stop_event.is_set():
         stop_event.wait(interval)
         if stop_event.is_set():
             break
+        if enroll is not None:
+            enroll.check_timeout()
+            if enroll.active:
+                unseen_close_streak = 0
+                continue
         if (
             reactor.is_speaking()
             or reactor.voice_busy
@@ -1860,6 +2454,7 @@ def face_watch_loop(stop_event, reactor, motion, face_matcher, interval=2.5, coo
             print(f"FACE WATCH エラー: {exc}", flush=True)
             continue
         if res["matched"] and res.get("name"):
+            unseen_close_streak = 0
             who = res["name"]
             say_who = res.get("speak_name") or who
             role = res.get("role", "owner")
@@ -1921,15 +2516,40 @@ def face_watch_loop(stop_event, reactor, motion, face_matcher, interval=2.5, coo
                 if st["absent"] >= 8:
                     st["present"] = False
             if res["faces"] > 0:
+                bn = res.get("box_norm")
+                bw, bh = (bn[2], bn[3]) if bn else (0.0, 0.0)
                 print(
                     f"FACE WATCH 不一致 faces={res['faces']} score={res['score']:.3f} "
-                    f"conf={res['det_conf']:.2f} thr={res['threshold']:.3f} infer={res['elapsed_ms']:.0f}ms",
+                    f"conf={res['det_conf']:.2f} box=({bw:.2f},{bh:.2f}) thr={res['threshold']:.3f} infer={res['elapsed_ms']:.0f}ms",
                     flush=True,
                 )
+                is_close_unknown = (
+                    enroll is not None
+                    and enroll.can_auto_trigger()
+                    and res["det_conf"] >= 0.85
+                    and res["score"] < res["threshold"]
+                    and (bw >= 0.12 or bh >= 0.17)
+                )
+                if is_close_unknown:
+                    instant_enroll = (bw >= 0.14 or bh >= 0.19) and res["det_conf"] >= 0.88
+                    if instant_enroll:
+                        print(f"AUTO ENROLL 接近検知(即開始) score={res['score']:.3f} conf={res['det_conf']:.2f} box=({bw:.2f},{bh:.2f})", flush=True)
+                        unseen_close_streak = 0
+                        enroll.start(trigger="auto")
+                    else:
+                        unseen_close_streak += 1
+                        print(f"AUTO ENROLL 接近検知 streak={unseen_close_streak}/2 score={res['score']:.3f} conf={res['det_conf']:.2f} box=({bw:.2f},{bh:.2f})", flush=True)
+                        if unseen_close_streak >= 2:
+                            unseen_close_streak = 0
+                            enroll.start(trigger="auto")
+                else:
+                    unseen_close_streak = 0
+            else:
+                unseen_close_streak = 0
 
 
 def voice_loop_scribe(
-    stop_event, device, reactor, api_key, model_id, min_rms, brain=None, motion=None, enable_vision=False, jev=None, face_matcher=None, speaker_matcher=None
+    stop_event, device, reactor, api_key, model_id, min_rms, brain=None, motion=None, enable_vision=False, jev=None, face_matcher=None, speaker_matcher=None, enroll=None
 ):
     import requests
 
@@ -2105,6 +2725,18 @@ def voice_loop_scribe(
                                 else:
                                     print(f"VOICE 動作中スキップ=「{text}」", flush=True)
                                 continue
+                            if enroll is not None:
+                                enroll.check_timeout()
+                                if enroll.active:
+                                    if cmd_act == "stop":
+                                        motion.trigger("stop")
+                                        reactor.voice_event(text, *get_command_reply("stop", active_role))
+                                        continue
+                                    enroll.handle_utterance(text, pcm)
+                                    continue
+                                if wants_manual_enroll(text):
+                                    enroll.start(trigger="manual")
+                                    continue
                             if cmd_act is not None and not (shiritori.active and cmd_act == "stop"):
                                 started = motion.trigger(cmd_act)
                                 if started:
@@ -2414,6 +3046,8 @@ def main():
     p.add_argument("--enable-speaker", action="store_true", help="完全ローカル話者認識(sherpa-onnx CAM++)による敬語/タメ口・呼び名自動切替を有効化")
     p.add_argument("--speaker-profile", default=str(Path.home() / ".config" / "tacopi" / "voice_speakers.json"))
     p.add_argument("--speaker-threshold", type=float, default=None)
+    p.add_argument("--enable-auto-enroll", action="store_true", help="未登録の顔が近づいたときに同意確認つきで顔＋声紋を自動登録する")
+    p.add_argument("--auto-enroll-cooldown", type=float, default=60.0)
     p.add_argument("--enable-idle", action="store_true", help="静かなときの自律アイドル挙動を有効化")
     p.add_argument("--idle-min", type=float, default=22.0)
     p.add_argument("--idle-max", type=float, default=45.0)
@@ -2542,6 +3176,20 @@ def main():
         except Exception as exc:
             print(f"話者認識初期化失敗: {exc}", flush=True)
             speaker_matcher = None
+    enroll = None
+    if args.enable_auto_enroll and face_matcher is not None:
+        enroll = AutoEnrollSession(
+            face_matcher,
+            speaker_matcher,
+            brain,
+            reactor,
+            motion,
+            cooldown=args.auto_enroll_cooldown,
+        )
+        print(
+            f"会話式自動登録ON (顔+声紋・口調毎回確認・cooldown={args.auto_enroll_cooldown:.0f}s)",
+            flush=True,
+        )
     touch = DualTouch("D2", "D3")
     if args.stt == "scribe":
         voice_thread = threading.Thread(
@@ -2559,6 +3207,7 @@ def main():
                 jev,
                 face_matcher,
                 speaker_matcher,
+                enroll,
             ),
             daemon=True,
         )
@@ -2579,13 +3228,14 @@ def main():
                 face_matcher,
                 args.face_interval,
                 args.face_cooldown,
+                enroll,
             ),
             daemon=True,
         ).start()
     if args.enable_idle:
         threading.Thread(
             target=idle_loop,
-            args=(stop_event, reactor, motion, args.idle_min, args.idle_max),
+            args=(stop_event, reactor, motion, args.idle_min, args.idle_max, enroll),
             daemon=True,
         ).start()
 

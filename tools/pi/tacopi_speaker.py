@@ -68,7 +68,9 @@ def extract_voiced_samples(samples, sample_rate=SAMPLE_RATE, frame_ms=30):
     rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
     noise_floor = float(np.percentile(rms, 15))
     peak = float(np.percentile(rms, 95))
-    thr = max(0.009, noise_floor * 2.2, peak * 0.20)
+    # 連続発話（無音区間が15%未満）で noise_floor が声レベルに達しても切られないよう上限を設ける
+    noise_thr = min(noise_floor * 2.2, 0.035)
+    thr = max(0.009, noise_thr, peak * 0.20)
     mask = rms >= thr
     # 前後1フレームずつ残して子音の立ち上がり・語尾欠けを防ぐ
     padded = mask.copy()
@@ -321,6 +323,43 @@ class LocalSpeakerMatcher:
             self.profile = load_profile(self.profile_path)
             self._profile_sig = self._stat_sig()
 
+    def upsert_speaker(self, name, speak_name, role, emb):
+        """メモリ上の声紋ベクトルを既存プロファイルへアトミックに追加/更新する（元音声非保存）。"""
+        name = str(name).strip()
+        if not name or emb is None:
+            raise ValueError("name と emb が必要です")
+        with self.lock:
+            prof = load_profile(self.profile_path)
+            thr = self.threshold_override if self.threshold_override is not None else (
+                prof["threshold"] if prof else DEFAULT_THRESHOLD
+            )
+            people = list(prof["people"]) if prof else []
+            existing = next((p for p in people if p["name"] == name), None)
+            if existing is not None:
+                merged = (existing["embeddings"] + [emb])[-MAX_EMBEDDINGS_PER_PERSON:]
+                existing["embeddings"] = merged
+                existing["centroid"] = _compute_centroid(merged)
+                if speak_name:
+                    existing["speak_name"] = str(speak_name).strip()
+                if role:
+                    existing["role"] = str(role).strip()
+                count = len(merged)
+            else:
+                people.append(
+                    {
+                        "name": name,
+                        "speak_name": str(speak_name or "").strip(),
+                        "role": str(role or "guest").strip(),
+                        "embeddings": [emb],
+                        "centroid": emb,
+                    }
+                )
+                count = 1
+            save_profile(people, threshold=thr, profile_path=self.profile_path)
+            self.profile = load_profile(self.profile_path)
+            self._profile_sig = self._stat_sig()
+        return len(people), count
+
     @property
     def people(self):
         return self.profile["people"] if self.profile else []
@@ -331,9 +370,10 @@ class LocalSpeakerMatcher:
             return self.threshold_override
         return self.profile["threshold"] if self.profile else DEFAULT_THRESHOLD
 
-    def extract_embedding(self, pcm_bytes, min_voiced_sec=0.80, sample_rate=SAMPLE_RATE):
-        samples = pcm_bytes_to_float32(pcm_bytes)
-        voiced, voiced_sec = extract_voiced_samples(samples, sample_rate=sample_rate)
+    def extract_embedding_from_samples(self, voiced_samples, min_voiced_sec=1.5, sample_rate=SAMPLE_RATE):
+        """無音除去済みのfloat32サンプル列（複数発話連結など）から声紋ベクトルを抽出する。"""
+        voiced = np.asarray(voiced_samples, dtype=np.float32).reshape(-1)
+        voiced_sec = float(len(voiced)) / float(sample_rate)
         if voiced_sec < min_voiced_sec:
             return None, voiced_sec
         with self.lock:
@@ -347,6 +387,13 @@ class LocalSpeakerMatcher:
         if n > 0:
             emb = emb / n
         return emb, voiced_sec
+
+    def extract_embedding(self, pcm_bytes, min_voiced_sec=0.80, sample_rate=SAMPLE_RATE):
+        samples = pcm_bytes_to_float32(pcm_bytes)
+        voiced, _ = extract_voiced_samples(samples, sample_rate=sample_rate)
+        return self.extract_embedding_from_samples(
+            voiced, min_voiced_sec=min_voiced_sec, sample_rate=sample_rate
+        )
 
     def cross_similarity(self, embs_a, embs_b):
         ca = _compute_centroid(embs_a)
