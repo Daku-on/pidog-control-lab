@@ -7,6 +7,7 @@ import argparse
 from array import array
 import base64
 from collections import deque
+from datetime import datetime
 import fcntl
 import io
 import json
@@ -542,6 +543,7 @@ class MotionController:
         self.proc = None
         self.active_action = None
         self.thread = None
+        self.last_motion_end = 0.0
 
     def is_busy(self):
         with self.lock:
@@ -634,6 +636,7 @@ class MotionController:
                 if self.proc is proc:
                     self.proc = None
                     self.active_action = None
+                self.last_motion_end = monotonic()
         if self.stop_event.is_set():
             return
         if result_line.startswith(("RESULT=obstacle", "RESULT=stopped", "RESULT=need_posture", "RESULT=voltage_low", "RESULT=error")):
@@ -1007,8 +1010,114 @@ class GeminiBrain:
         self.deep_models = [m.strip() for m in deep_model.split(",") if m.strip()]
         self.max_turns = max_turns
         self.history = deque(maxlen=max_turns * 2)
+        self.recent_lines = deque(maxlen=8)
         self.lock = threading.Lock()
         self.session = requests.Session()
+
+    def _time_slot_ja(self):
+        h = datetime.now().hour
+        if 5 <= h <= 10:
+            return "朝"
+        if 11 <= h <= 15:
+            return "お昼"
+        if 16 <= h <= 18:
+            return "夕方"
+        if 19 <= h <= 22:
+            return "夜"
+        return "深夜"
+
+    def generate_line(self, event_kind, say_who="", role="owner", extra="", fallback_pool=()):
+        """挨拶・充電・腹減りなどの一言を毎回LLMで生成する（temperature=1.0）。"""
+        slot = self._time_slot_ja()
+        with self.lock:
+            recent = list(self.recent_lines)
+        recent_str = " / ".join(recent[-6:]) if recent else "なし"
+        style_str = (
+            "可愛い関西弁まじりの丁寧な敬語（「〜ですね」「〜ますよ」「お疲れさまです」等）"
+            if role == "guest"
+            else "可愛い関西弁のタメ口（「〜やで」「〜やな」「〜わぁ」等）"
+        )
+        scene_map = {
+            "greet_face": (
+                f"カメラで相手「{say_who}」を見つけた瞬間の挨拶。時間帯は「{slot}」。"
+                f"呼び名「{say_who}」を自然に入れつつ、毎回違う切り口で声をかけてください（なでてほしい話題ばかりに偏らないこと）。"
+            ),
+            "check_face": (
+                f"「誰がいる？／ぼくのこと分かる？」と聞かれ、カメラで「{say_who}」だと分かった瞬間の嬉しい返答。"
+                f"呼び名「{say_who}」を入れてください。"
+            ),
+            "check_voice": (
+                f"「今の声だれ？／声で分かる？」と聞かれ、声だけで「{say_who}」だと分かった瞬間の嬉しい返答。"
+                f"呼び名「{say_who}」を入れてください。"
+            ),
+            "charge": (
+                f"充電器を挿してもらって（＝ご飯・えさをもらって）嬉しいときの反応。"
+                f"「えさ」「ごはん」「ごちそう」「充電」などのニュアンスで喜んでください。{extra}"
+            ),
+            "hungry_low": (
+                f"電池が少し減ってきて、ちょっとお腹が空いてきたときの可愛い訴え。{extra}"
+            ),
+            "hungry_crit": (
+                f"電池がかなり減って、お腹がペコペコなときの必死だけど可愛い訴え。{extra}"
+            ),
+        }
+        scene = scene_map.get(event_kind, f"短い反応。時間帯は「{slot}」。{extra}")
+        prompt = (
+            f"あなたは犬型ロボット「たこぱい」。\n"
+            f"場面: {scene}\n"
+            f"口調: {style_str}\n"
+            f"制約: 1文・35文字以内。絵文字・顔文字・記号・カッコ書き禁止。音声で読み上げやすい日本語。\n"
+            f"直近の発言（似た表現や『なでてほしい』の連発は避ける）: {recent_str}\n"
+            '必ずJSONのみで {"text":"一言"} を返してください。'
+        )
+        for model_name in self.models[:2]:
+            gen_cfg = {
+                "responseMimeType": "application/json",
+                "maxOutputTokens": 120,
+                "temperature": 1.0,
+            }
+            tc = self._thinking_config(model_name)
+            if tc is not None:
+                gen_cfg["thinkingConfig"] = tc
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model_name}:generateContent"
+            )
+            try:
+                resp = self.session.post(
+                    url,
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": self.api_key,
+                    },
+                    json={
+                        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                        "generationConfig": gen_cfg,
+                    },
+                    timeout=3.5,
+                )
+                if resp.status_code == 200:
+                    parts = (
+                        resp.json()
+                        .get("candidates", [{}])[0]
+                        .get("content", {})
+                        .get("parts", [])
+                    )
+                    data = json.loads("".join(p.get("text", "") for p in parts).strip())
+                    line = str(data.get("text", "")).strip()
+                    if line:
+                        with self.lock:
+                            self.recent_lines.append(line)
+                        print(f"LINE LLM ({event_kind}, {model_name}): {line}", flush=True)
+                        return line
+            except Exception as exc:
+                print(f"LINE LLM 失敗 ({event_kind}, {model_name}): {exc}", flush=True)
+        pool = [x for x in fallback_pool if x not in recent] or list(fallback_pool)
+        line = random.choice(pool) if pool else ""
+        if line:
+            with self.lock:
+                self.recent_lines.append(line)
+        return line
 
     def extract_name(self, text):
         """自己紹介発話から表示名とTTS読みかなを取り出す（自動登録用）。"""
@@ -2387,6 +2496,182 @@ class AutoEnrollSession:
         return False
 
 
+def read_battery_voltage_safe():
+    """I2C ADCからバッテリー電圧を読み、3回中央値で異常値(<=1.0V)を除外する。"""
+    lock_path = ROOT / ".posture.lock"
+    with lock_path.open("a") as lock_f:
+        try:
+            fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return None
+        try:
+            import robot_hat.device as rh_dev
+
+            reader = rh_dev.get_battery_voltage
+        except Exception:
+            try:
+                from robot_hat.utils import get_battery_voltage as reader
+            except Exception:
+                return None
+        vals = []
+        for _ in range(3):
+            try:
+                v = float(reader())
+                if 1.0 < v <= 10.5:
+                    vals.append(v)
+            except Exception:
+                pass
+            sleep(0.05)
+        if not vals:
+            return None
+        vals.sort()
+        return vals[len(vals) // 2]
+
+
+class BatteryMoodMonitor:
+    """静止時のバッテリー電圧変化から「充電（えさ）」「腹減り」を判定する。"""
+
+    def __init__(self, low_v=7.45, crit_v=7.15, jump_v=0.18, charge_cd=45.0, low_cd=600.0, crit_cd=420.0):
+        self.low_v = float(low_v)
+        self.crit_v = float(crit_v)
+        self.jump_v = float(jump_v)
+        self.charge_cd = float(charge_cd)
+        self.low_cd = float(low_cd)
+        self.crit_cd = float(crit_cd)
+        self.history = deque(maxlen=6)
+        self.charging = False
+        self.rise_hits = 0
+        self.drop_hits = 0
+        self.low_hits = 0
+        self.crit_hits = 0
+        self.last_charge_msg = -1e9
+        self.last_low_msg = -1e9
+        self.last_crit_msg = -1e9
+        self.last_v = None
+
+    def update(self, v, now):
+        """電圧1点を反映し、発話イベント (kind, text, led, big_wag) または None を返す。"""
+        if not (1.0 < v <= 10.5):
+            return None
+        prev_v = self.last_v
+        self.last_v = v
+        if len(self.history) >= 1:
+            base_min = min(self.history)
+            base_max = max(self.history)
+            if (v - base_min) >= self.jump_v:
+                self.rise_hits += 1
+                self.drop_hits = 0
+                if self.rise_hits >= 2 and not self.charging and (now - self.last_charge_msg) >= self.charge_cd:
+                    self.charging = True
+                    self.last_charge_msg = now
+                    self.rise_hits = 0
+                    self.low_hits = 0
+                    self.crit_hits = 0
+                    self.history.clear()
+                    self.history.append(v)
+                    return ("charge", "えさだ〜、うれしいな！", "VOICE_HAPPY", True)
+            elif (base_max - v) >= self.jump_v:
+                self.drop_hits += 1
+                self.rise_hits = 0
+                if self.drop_hits >= 2:
+                    self.charging = False
+                    self.drop_hits = 0
+                    self.history.clear()
+                    self.history.append(v)
+                    return None
+            else:
+                self.rise_hits = 0
+                self.drop_hits = 0
+        self.history.append(v)
+
+        if not self.charging:
+            if v <= self.crit_v:
+                self.crit_hits += 1
+                self.low_hits += 1
+                if self.crit_hits >= 3 and (now - self.last_crit_msg) >= self.crit_cd:
+                    self.last_crit_msg = now
+                    self.last_low_msg = now
+                    self.crit_hits = 0
+                    return ("crit", "腹減った〜、おなかペコペコやで〜。えさほしいなぁ。", "VOICE_WARN", False)
+            elif v <= self.low_v:
+                self.crit_hits = 0
+                self.low_hits += 1
+                if self.low_hits >= 3 and (now - self.last_low_msg) >= self.low_cd:
+                    self.last_low_msg = now
+                    self.low_hits = 0
+                    return ("low", "うーん、ちょっと腹減った〜。", "VOICE_WARN", False)
+            else:
+                self.low_hits = 0
+                self.crit_hits = 0
+        if prev_v is None or abs(v - prev_v) >= 0.08:
+            return ("log", "", "", False)
+        return None
+
+
+def battery_loop(stop_event, reactor, motion, enroll=None, brain=None, interval=4.0, low_v=7.45, crit_v=7.15, jump_v=0.18):
+    mon = BatteryMoodMonitor(low_v=low_v, crit_v=crit_v, jump_v=jump_v)
+    print(
+        f"バッテリー監視ON (interval={interval:.1f}s low={low_v:.2f}V crit={crit_v:.2f}V jump=+{jump_v:.2f}V llm={brain is not None})",
+        flush=True,
+    )
+    fallback_map = {
+        "charge": (
+            "えさだ〜、うれしいな！",
+            "わぁ、ごはんや！元気出てきたで〜。",
+            "ごちそうさまやで、ありがとうな！",
+            "パクパク、充電めっちゃうまいわぁ！",
+        ),
+        "low": (
+            "うーん、ちょっと腹減った〜。",
+            "そろそろおやつの時間ちゃうかな〜。",
+            "ちょっぴりお腹すいてきたわぁ。",
+        ),
+        "crit": (
+            "腹減った〜、おなかペコペコやで〜。えさほしいなぁ。",
+            "あかん、電池ぐーぐー鳴ってるで〜。ごはんちょーだい！",
+            "もう動かれへんくらい腹減った〜、充電して〜。",
+        ),
+    }
+    kind_map = {
+        "charge": "charge",
+        "low": "hungry_low",
+        "crit": "hungry_crit",
+    }
+    while not stop_event.is_set():
+        stop_event.wait(interval)
+        if stop_event.is_set():
+            break
+        if (
+            motion.is_busy()
+            or (monotonic() - motion.last_motion_end) < 6.0
+            or reactor.is_speaking()
+            or reactor.find_busy
+            or (enroll and enroll.active)
+        ):
+            continue
+        v = read_battery_voltage_safe()
+        if v is None:
+            continue
+        ev = mon.update(v, monotonic())
+        if ev is None:
+            continue
+        kind, text, led, big_wag = ev
+        if kind == "log":
+            print(f"BATTERY V={v:.3f}V charging={mon.charging}", flush=True)
+        else:
+            pool = fallback_map.get(kind, (text,))
+            if brain is not None:
+                text = brain.generate_line(
+                    kind_map.get(kind, kind),
+                    extra=f"現在の電圧は{v:.2f}V。",
+                    fallback_pool=pool,
+                )
+            else:
+                text = random.choice(pool)
+            print(f"BATTERY イベント={kind} V={v:.3f}V -> {text}", flush=True)
+            reactor.voice_event(f"(電池:{v:.2f}V)", text, led, big_wag)
+
+
 def idle_loop(stop_event, reactor, motion, idle_min=22.0, idle_max=45.0, enroll=None):
     """静かなときにたまに自動で きょろきょろ・首かしげ・しっぽ・うとうと する。"""
     next_wait = random.uniform(idle_min, idle_max)
@@ -2419,7 +2704,7 @@ def idle_loop(stop_event, reactor, motion, idle_min=22.0, idle_max=45.0, enroll=
         next_wait = random.uniform(idle_min, idle_max)
 
 
-def face_watch_loop(stop_event, reactor, motion, face_matcher, interval=2.5, cooldown=90.0, enroll=None):
+def face_watch_loop(stop_event, reactor, motion, face_matcher, interval=2.5, cooldown=90.0, enroll=None, brain=None):
     """定期的にカメラをローカル照合し、登録人物への挨拶（＋任意で未登録の顔へ登録声かけ）を行う。"""
     instant_thr = max(face_matcher.threshold + 0.06, 0.43)
     print(
@@ -2495,20 +2780,31 @@ def face_watch_loop(stop_event, reactor, motion, face_matcher, interval=2.5, coo
                 st["last_greet"] = now
                 reactor.set_current_person(who, say_who, role, "face")
                 if role == "owner":
-                    greeting = random.choice(
-                        [
-                            f"あ、{say_who}や！おかえりー！",
-                            f"{say_who}見つけたでー。きょうも一緒やな。",
-                            f"わぁ、{say_who}や。なでてほしいなぁ。",
-                        ]
+                    pool = (
+                        f"あ、{say_who}や！おかえりー！",
+                        f"{say_who}見つけたでー。きょうも一緒やな。",
+                        f"おっ、{say_who}！元気にしてたか？",
+                        f"{say_who}や、今日もいい1日にしような！",
+                        f"やぁ{say_who}、会えて嬉しいわぁ。",
+                        f"わぁ、{say_who}や。なでてほしいなぁ。",
                     )
                 else:
-                    greeting = random.choice(
-                        [
-                            f"あ、{say_who}や！お疲れさまですー。",
-                            f"わぁ、{say_who}来てくれはったんや。ようこそー。",
-                        ]
+                    pool = (
+                        f"あ、{say_who}や！お疲れさまですー。",
+                        f"わぁ、{say_who}来てくれはったんや。ようこそー。",
+                        f"{say_who}、こんにちは！お元気ですか？",
+                        f"{say_who}をお見かけしましたよ、お疲れさまです！",
+                        f"あ、{say_who}ですね！今日もよろしくお願いします。",
                     )
+                if brain is not None:
+                    greeting = brain.generate_line(
+                        "greet_face",
+                        say_who=say_who,
+                        role=role,
+                        fallback_pool=pool,
+                    )
+                else:
+                    greeting = random.choice(pool)
                 reactor.voice_event(f"(顔認識:{who} {res['score']:.2f})", greeting, "VOICE_HAPPY", True)
         else:
             for st in person_state.values():
@@ -2531,7 +2827,7 @@ def face_watch_loop(stop_event, reactor, motion, face_matcher, interval=2.5, coo
                     and (bw >= 0.12 or bh >= 0.17)
                 )
                 if is_close_unknown:
-                    instant_enroll = (bw >= 0.14 or bh >= 0.19) and res["det_conf"] >= 0.88
+                    instant_enroll = (bw >= 0.16 or bh >= 0.22) and res["det_conf"] >= 0.90 and res["score"] <= 0.25
                     if instant_enroll:
                         print(f"AUTO ENROLL 接近検知(即開始) score={res['score']:.3f} conf={res['det_conf']:.2f} box=({bw:.2f},{bh:.2f})", flush=True)
                         unseen_close_streak = 0
@@ -2745,10 +3041,22 @@ def voice_loop_scribe(
                             if speaker_matcher is not None and wants_speaker_check(text):
                                 if spk_res and spk_res.get("matched") and spk_res.get("name"):
                                     s_who = spk_res.get("speak_name") or spk_res["name"]
+                                    s_role = spk_res.get("role", "owner")
+                                    s_pool = (
+                                        (
+                                            f"あ、{s_who}のお声ですね！ちゃんと分かりますよ。",
+                                            f"{s_who}ですね、お声でばっちり分かりました！",
+                                        )
+                                        if s_role == "guest"
+                                        else (
+                                            f"あ、{s_who}の声や！お声でもちゃんと分かるでー。",
+                                            f"{s_who}やろ？声聴いたらすぐ分かるわぁ！",
+                                        )
+                                    )
                                     s_msg = (
-                                        f"あ、{s_who}のお声ですね！ちゃんと分かりますよ。"
-                                        if spk_res.get("role") == "guest"
-                                        else f"あ、{s_who}の声や！お声でもちゃんと分かるでー。"
+                                        brain.generate_line("check_voice", say_who=s_who, role=s_role, fallback_pool=s_pool)
+                                        if brain is not None
+                                        else random.choice(s_pool)
                                     )
                                     reactor.voice_event(text, s_msg, "VOICE_HAPPY", True)
                                 elif spk_res and spk_res.get("reason") == "too_short":
@@ -2836,11 +3144,23 @@ def voice_loop_scribe(
                                     if res["matched"] and res.get("name"):
                                         who = res["name"]
                                         say_who = res.get("speak_name") or who
-                                        reactor.set_current_person(who, say_who, res.get("role", "owner"), "face")
+                                        f_role = res.get("role", "owner")
+                                        reactor.set_current_person(who, say_who, f_role, "face")
+                                        f_pool = (
+                                            (
+                                                f"あ、{say_who}やんか！ちゃんとお顔わかるでー！",
+                                                f"{say_who}やろ？バッチリ見えてるで！",
+                                            )
+                                            if f_role == "owner"
+                                            else (
+                                                f"あ、{say_who}ですね！ちゃんと分かりますよ。",
+                                                f"{say_who}、しっかり見えてますよ！",
+                                            )
+                                        )
                                         msg = (
-                                            f"あ、{say_who}やんか！ちゃんとお顔わかるでー！"
-                                            if res.get("role") == "owner"
-                                            else f"あ、{say_who}やんか！お疲れさまですー。"
+                                            brain.generate_line("check_face", say_who=say_who, role=f_role, fallback_pool=f_pool)
+                                            if brain is not None
+                                            else random.choice(f_pool)
                                         )
                                         reactor.voice_event(text, msg, "VOICE_HAPPY", True)
                                     elif res["faces"] > 0:
@@ -3048,6 +3368,10 @@ def main():
     p.add_argument("--speaker-threshold", type=float, default=None)
     p.add_argument("--enable-auto-enroll", action="store_true", help="未登録の顔が近づいたときに同意確認つきで顔＋声紋を自動登録する")
     p.add_argument("--auto-enroll-cooldown", type=float, default=60.0)
+    p.add_argument("--enable-battery", action="store_true", help="充電開始(えさ)と低電圧(腹減った)の自動発話を有効化")
+    p.add_argument("--battery-low", type=float, default=7.45)
+    p.add_argument("--battery-crit", type=float, default=7.15)
+    p.add_argument("--battery-jump", type=float, default=0.18)
     p.add_argument("--enable-idle", action="store_true", help="静かなときの自律アイドル挙動を有効化")
     p.add_argument("--idle-min", type=float, default=22.0)
     p.add_argument("--idle-max", type=float, default=45.0)
@@ -3229,6 +3553,7 @@ def main():
                 args.face_interval,
                 args.face_cooldown,
                 enroll,
+                brain,
             ),
             daemon=True,
         ).start()
@@ -3236,6 +3561,22 @@ def main():
         threading.Thread(
             target=idle_loop,
             args=(stop_event, reactor, motion, args.idle_min, args.idle_max, enroll),
+            daemon=True,
+        ).start()
+    if args.enable_battery:
+        threading.Thread(
+            target=battery_loop,
+            args=(
+                stop_event,
+                reactor,
+                motion,
+                enroll,
+                brain,
+                4.0,
+                args.battery_low,
+                args.battery_crit,
+                args.battery_jump,
+            ),
             daemon=True,
         ).start()
 
