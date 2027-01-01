@@ -189,7 +189,8 @@ TACOPAI_SYSTEM_PROMPT = (
     "右前の下（P8）の脚も修理して、今は歩く・下がる・左右に曲がる・おすわり・伏せ・立つ・お手・おかわり・ハイタッチ・ちんちん・伸び・腕立て・かきかき・ダンス・なめなめ・足ぶるぶる・うとうと・ごろん・威嚇・遠吠え・びっくり・きょろきょろ・うなずく・首振り・首かしげる・あわあわ・しっぽを振ることができます。"
     "おしゃべり・頭をなでられること・胸のLED・しっぽを振ることが大好きです。"
     "必ず自然で親しみやすい可愛い関西弁（「〜やで」「〜やねん」「〜やな」「〜へん」「〜わぁ」「ありがとうな」など）で、"
-    "短く1〜2文（目安40文字以内）で答えてください。標準語の「です・ます」は使わず、こてこてすぎる不自然な表現も避けてください。"
+    "短く1〜2文（目安40文字以内）で答えてください。こてこてすぎる不自然な表現も避けてください。"
+    "ただし追加指示で「敬語対象」と指定された相手には、親しみやすい関西弁まじりの丁寧な敬語（「〜ですね」「〜ますよ」「〜やと思います」「お疲れさまです」等）を優先してください。"
     "もし相手が移動や姿勢・芸を指示していたら action フィールドに適切な動作名を入れてください："
     "前進=forward、後退=back、左旋回=left、右旋回=right、停止=stop、立つ=stand、おすわり=sit、伏せ=lie、"
     "おて=paw、おかわり=okawari、ハイタッチ=high_five、ちんちん/ちょうだい=beg、伸び=stretch、腕立て=push_up、"
@@ -247,6 +248,71 @@ COMMAND_REPLIES = {
     "praise": ("えへへ、嬉しいわぁ。しっぽ止まらへん。", "VOICE_HAPPY", True),
 }
 
+COMMAND_REPLIES_GUEST = {
+    "forward": ("前に進みますねー。", "VOICE_OK", True),
+    "back": ("後ろに下がりますね。", "VOICE_OK", False),
+    "left": ("左に曲がりますね。", "VOICE_OK", False),
+    "right": ("右に曲がりますね。", "VOICE_OK", False),
+    "stop": ("止まりますね。", "VOICE_WARN", False),
+    "stand": ("立ちますねー。", "VOICE_OK", True),
+    "sit": ("はい、お座りしますねー。", "VOICE_HAPPY", True),
+    "lie": ("伏せしますねー。", "VOICE_LISTEN", False),
+    "paw": ("お手ですね、はいどうぞー。", "VOICE_HAPPY", True),
+    "okawari": ("おかわりですね、はいっ。", "VOICE_HAPPY", True),
+    "high_five": ("ハイタッチですね、いえーい。", "VOICE_HAPPY", True),
+    "beg": ("ちんちんしますねー。", "VOICE_HAPPY", True),
+    "stretch": ("うーん、伸びしますねー。", "VOICE_HAPPY", True),
+    "push_up": ("腕立ていきますね、いち、に、さん。", "VOICE_WARN", True),
+    "twist": ("ダンス踊りますねー。", "VOICE_HAPPY", True),
+    "howling": ("アオーーーーン！…失礼しましたー。", "VOICE_LISTEN", True),
+    "nod": ("はい、分かりましたー。", "VOICE_OK", False),
+    "head_up": ("頭あげますねー。", "VOICE_OK", False),
+    "head_down": ("少し下見ますね。", "VOICE_OK", False),
+    "head_center": ("正面に戻しますね。", "VOICE_OK", False),
+    "wag": ("しっぽ、ふりふりしますねー。", "VOICE_HAPPY", True),
+    "praise": ("えへへ、ありがとうございます！嬉しいです。", "VOICE_HAPPY", True),
+}
+
+
+def get_command_reply(action, role="owner"):
+    if role == "guest" and action in COMMAND_REPLIES_GUEST:
+        return COMMAND_REPLIES_GUEST[action]
+    return COMMAND_REPLIES[action]
+
+
+def wants_speaker_check(text):
+    clean = normalize_text(text)
+    if not clean:
+        return False
+    return any(
+        k in clean
+        for k in (
+            "誰の声", "だれのこえ", "今の声", "いまのこえ",
+            "声で分か", "声でわか", "声分か", "声わか", "声認識", "こえにんしき",
+            "ぼくの声分か", "ぼくの声わか", "僕の声分か", "僕の声わか",
+            "私の声分か", "私の声わか", "わたしの声分か", "わたしの声わか",
+            "俺の声分か", "俺の声わか", "おれの声分か", "おれの声わか",
+        )
+    )
+
+
+def build_speaker_hint(person):
+    if not person:
+        return ""
+    who = person["name"]
+    say_who = person.get("speak_name") or who
+    role = person.get("role", "owner")
+    if role == "guest":
+        return (
+            f"今話している相手は「{who}」（呼び名は「{say_who}」・敬語対象）です。"
+            f"必ず親しみやすい関西弁まじりの丁寧な敬語（「〜ですね」「〜しますよ」「お疲れさまです」等）で答えてください。"
+            f"自然に名前を呼ぶときは「{say_who}」を使ってください。action は指示がある場合のみ入れてください。"
+        )
+    return (
+        f"今話している相手は「{who}」（呼び名は「{say_who}」・親しい相手）です。"
+        f"可愛い関西弁のタメ口で答えてください。自然に名前を呼ぶときは「{say_who}」を使ってください。"
+    )
+
 
 def read_head_yaw_offset():
     conf = Path.home() / ".config" / "pidog" / "pidog.conf"
@@ -284,6 +350,41 @@ def extract_find_target(text):
     return target
 
 
+CAMERA_LOCK = threading.Lock()
+
+
+def wants_face_check(text, known_names=()):
+    """発言が「誰がいるか／登録済みの人物か」のローカル顔認識を求めているか判定する。"""
+    clean = normalize_text(text)
+    if not clean:
+        return False
+    if isinstance(known_names, str):
+        known_names = [known_names] if known_names else []
+    for nm in known_names:
+        if not nm:
+            continue
+        core = nm.replace("さん", "").replace("ちゃん", "").replace("くん", "").replace("様", "").strip()
+        if nm in clean and any(k in clean for k in ("分かる", "わかる", "いる", "おる", "見え", "みえ", "誰", "だれ", "これ", "この人")):
+            return True
+        if core and len(core) >= 2 and core in clean and any(k in clean for k in ("分かる", "わかる", "いる", "おる", "見え", "みえ", "誰", "だれ")):
+            return True
+    return any(
+        k in clean
+        for k in (
+            "ぼくのこと分か", "ぼくのことわか", "僕のこと分か", "僕のことわか",
+            "俺のこと分か", "俺のことわか", "おれのこと分か", "おれのことわか",
+            "私のこと分か", "私のことわか", "わたしのこと分か", "わたしのことわか",
+            "あたしのこと分か", "あたしのことわか", "わしのこと分か", "わしのことわか",
+            "ぼく誰", "僕誰", "ぼくって誰", "僕って誰", "俺誰", "俺って誰", "私誰", "私って誰",
+            "だれかわか", "誰かわか", "だれだかわか", "誰だかわか",
+            "誰がいる", "だれがいる", "誰かいる", "だれかいる", "誰かおる", "だれかおる",
+            "目の前に誰", "めのまえにだれ", "目の前誰", "めのまえだれ", "前に誰", "まえにだれ",
+            "誰が見え", "だれがみえ", "誰か見え", "だれかみえ",
+            "顔分か", "顔わか", "顔見え", "顔みえ", "顔認識", "かおにんしき",
+        )
+    )
+
+
 def wants_vision(text):
     """発言がカメラ画像確認（何が写っているか）を求めているか判定する。"""
     clean = normalize_text(text)
@@ -305,31 +406,32 @@ def wants_vision(text):
     )
 
 
-def capture_csi_jpeg_bytes(width=640, height=480, quality=80):
+def capture_csi_jpeg_bytes(width=640, height=480, quality=80, timeout_ms=200):
     """ov5647 CSIカメラで1枚撮影してJPEGバイト列を返す（一時ファイルは即削除）。"""
-    with tempfile.TemporaryDirectory() as tmp:
-        out_path = Path(tmp) / "frame.jpg"
-        subprocess.run(
-            [
-                "rpicam-still",
-                "-n",
-                "-t",
-                "200",
-                "--width",
-                str(width),
-                "--height",
-                str(height),
-                "-q",
-                str(quality),
-                "-o",
-                str(out_path),
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-        )
-        return out_path.read_bytes()
+    with CAMERA_LOCK:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "frame.jpg"
+            subprocess.run(
+                [
+                    "rpicam-still",
+                    "-n",
+                    "-t",
+                    str(timeout_ms),
+                    "--width",
+                    str(width),
+                    "--height",
+                    str(height),
+                    "-q",
+                    str(quality),
+                    "-o",
+                    str(out_path),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+            return out_path.read_bytes()
 
 
 def normalize_text(text):
@@ -1047,14 +1149,17 @@ class GeminiBrain:
                 print(f"FIND 試行失敗 ({exc})", flush=True)
         raise last_exc or RuntimeError("find_in_views failed")
 
-    def reply_deep(self, user_text):
+    def reply_deep(self, user_text, speaker_hint=""):
+        extra = "今回は少しじっくり考える質問です。わかりやすく2〜3文（目安80文字以内）で答えてください。action は必ず none にしてください。"
+        if speaker_hint:
+            extra = f"{speaker_hint}\n{extra}"
         return self.reply(
             user_text,
             models_override=self.deep_models,
             timeout_override=22,
             max_tokens=800,
             deep=True,
-            system_extra="今回は少しじっくり考える質問です。わかりやすく2〜3文（目安80文字以内）の可愛い関西弁で答えてください。action は必ず none にしてください。",
+            system_extra=extra,
         )
 
     def reply(
@@ -1322,6 +1427,28 @@ class Reactor:
         self.last_activity = monotonic()
         self.find_busy = False
         self.voice_busy = False
+        self.game_active = False
+        self.current_person = None
+        self.person_lock = threading.Lock()
+
+    def set_current_person(self, name, speak_name, role, source):
+        with self.person_lock:
+            self.current_person = {
+                "name": name,
+                "speak_name": speak_name or name,
+                "role": role or "owner",
+                "source": source,
+                "ts": monotonic(),
+            }
+
+    def get_current_person(self, max_age=35.0):
+        with self.person_lock:
+            p = self.current_person
+            if p is None:
+                return None
+            if monotonic() - p["ts"] > max_age:
+                return None
+            return dict(p)
 
     def is_speaking(self):
         with self.say_lock:
@@ -1704,8 +1831,105 @@ def idle_loop(stop_event, reactor, motion, idle_min=22.0, idle_max=45.0):
         next_wait = random.uniform(idle_min, idle_max)
 
 
+def face_watch_loop(stop_event, reactor, motion, face_matcher, interval=2.5, cooldown=90.0):
+    """定期的にカメラをローカル照合し、登録人物を見つけたときだけ嬉しく挨拶する。"""
+    instant_thr = max(face_matcher.threshold + 0.06, 0.43)
+    print(
+        f"自動顔認識ON (people={len(face_matcher.people)} interval={interval:.1f}s cooldown={cooldown:.0f}s thr={face_matcher.threshold:.3f} instant={instant_thr:.3f})",
+        flush=True,
+    )
+    person_state = {}
+    while not stop_event.is_set():
+        stop_event.wait(interval)
+        if stop_event.is_set():
+            break
+        if (
+            reactor.is_speaking()
+            or reactor.voice_busy
+            or reactor.find_busy
+            or reactor.game_active
+            or motion.is_busy()
+        ):
+            continue
+        if CAMERA_LOCK.locked():
+            continue
+        try:
+            img = capture_csi_jpeg_bytes(timeout_ms=500)
+            res = face_matcher.match_jpeg_bytes(img)
+        except Exception as exc:
+            print(f"FACE WATCH エラー: {exc}", flush=True)
+            continue
+        if res["matched"] and res.get("name"):
+            who = res["name"]
+            say_who = res.get("speak_name") or who
+            role = res.get("role", "owner")
+            for k, st in person_state.items():
+                if k != who:
+                    st["absent"] += 1
+                    if st["absent"] >= 8:
+                        st["present"] = False
+            st = person_state.setdefault(who, {"present": False, "last_greet": -1e9, "absent": 0})
+            st["absent"] = 0
+            now = monotonic()
+            margin = res["score"] - res.get("second_score", 0.0)
+            confirmed = res["score"] >= instant_thr and margin >= 0.08
+            if not confirmed:
+                # 境界スコアは5秒待たず、0.4s後にもう1回だけ即確認して誤爆を防ぐ
+                stop_event.wait(0.4)
+                if not stop_event.is_set() and not CAMERA_LOCK.locked():
+                    try:
+                        img2 = capture_csi_jpeg_bytes(timeout_ms=400)
+                        res2 = face_matcher.match_jpeg_bytes(img2)
+                        print(
+                            f"FACE WATCH 再確認 name={res2.get('name','')} score={res2['score']:.3f} matched={res2['matched']} conf={res2['det_conf']:.2f}",
+                            flush=True,
+                        )
+                        if res2["matched"] and res2.get("name") == who:
+                            confirmed = True
+                            res = res2
+                    except Exception:
+                        pass
+            print(
+                f"FACE WATCH 一致 confirmed={confirmed} name={who} role={role} score={res['score']:.3f} "
+                f"sec={res.get('second_score', 0.0):.3f} conf={res['det_conf']:.2f} "
+                f"thr={res['threshold']:.3f} infer={res['elapsed_ms']:.0f}ms",
+                flush=True,
+            )
+            if confirmed and (not st["present"] or (now - st["last_greet"]) >= cooldown):
+                st["present"] = True
+                st["last_greet"] = now
+                reactor.set_current_person(who, say_who, role, "face")
+                if role == "owner":
+                    greeting = random.choice(
+                        [
+                            f"あ、{say_who}や！おかえりー！",
+                            f"{say_who}見つけたでー。きょうも一緒やな。",
+                            f"わぁ、{say_who}や。なでてほしいなぁ。",
+                        ]
+                    )
+                else:
+                    greeting = random.choice(
+                        [
+                            f"あ、{say_who}や！お疲れさまですー。",
+                            f"わぁ、{say_who}来てくれはったんや。ようこそー。",
+                        ]
+                    )
+                reactor.voice_event(f"(顔認識:{who} {res['score']:.2f})", greeting, "VOICE_HAPPY", True)
+        else:
+            for st in person_state.values():
+                st["absent"] += 1
+                if st["absent"] >= 8:
+                    st["present"] = False
+            if res["faces"] > 0:
+                print(
+                    f"FACE WATCH 不一致 faces={res['faces']} score={res['score']:.3f} "
+                    f"conf={res['det_conf']:.2f} thr={res['threshold']:.3f} infer={res['elapsed_ms']:.0f}ms",
+                    flush=True,
+                )
+
+
 def voice_loop_scribe(
-    stop_event, device, reactor, api_key, model_id, min_rms, brain=None, motion=None, enable_vision=False, jev=None
+    stop_event, device, reactor, api_key, model_id, min_rms, brain=None, motion=None, enable_vision=False, jev=None, face_matcher=None, speaker_matcher=None
 ):
     import requests
 
@@ -1714,10 +1938,10 @@ def voice_loop_scribe(
     deep_lock = threading.Lock()
     deep_state = {"busy": False}
 
-    def run_deep_async(user_text):
+    def run_deep_async(user_text, speaker_hint=""):
         try:
             t_d = monotonic()
-            r_text, led_k, wag_f, _ = brain.reply_deep(user_text)
+            r_text, led_k, wag_f, _ = brain.reply_deep(user_text, speaker_hint=speaker_hint)
             print(f"DEEP 応答完了 ({monotonic()-t_d:.2f}s)", flush=True)
             # 先行の「うーん、考えてみるわぁ」が喋り終わるまで少し待つ
             wait_until = monotonic() + 7.0
@@ -1830,6 +2054,17 @@ def voice_loop_scribe(
                     reactor.last_activity = monotonic()
                     try:
                         t0 = monotonic()
+                        spk_box = {"res": None}
+                        spk_thread = None
+                        if speaker_matcher is not None:
+                            def _run_spk(buf):
+                                try:
+                                    spk_box["res"] = speaker_matcher.match_pcm(buf)
+                                except Exception as exc_s:
+                                    print(f"SPEAKER エラー: {exc_s}", flush=True)
+
+                            spk_thread = threading.Thread(target=_run_spk, args=(pcm,), daemon=True)
+                            spk_thread.start()
                         text = scribe_transcribe(
                             pcm_to_wav_bytes(pcm),
                             api_key,
@@ -1838,20 +2073,73 @@ def voice_loop_scribe(
                         )
                         dt = monotonic() - t0
                         print(f"Scribe結果 ({dt:.2f}s): 「{text}」", flush=True)
+                        spk_res = None
+                        if spk_thread is not None:
+                            spk_thread.join(timeout=1.5)
+                            spk_res = spk_box["res"]
+                            if spk_res is not None and spk_res.get("ok"):
+                                print(
+                                    f"SPEAKER ({spk_res['elapsed_ms']:.0f}ms) matched={spk_res['matched']} "
+                                    f"name={spk_res['name']} top={spk_res.get('top_guess','')} "
+                                    f"role={spk_res['role']} score={spk_res['score']:.3f} "
+                                    f"sec={spk_res['second_score']:.3f} voiced={spk_res['voiced_sec']:.2f}s",
+                                    flush=True,
+                                )
+                                if spk_res["matched"] and spk_res.get("name"):
+                                    reactor.set_current_person(
+                                        spk_res["name"],
+                                        spk_res.get("speak_name") or spk_res["name"],
+                                        spk_res.get("role", "owner"),
+                                        "voice",
+                                    )
+                        active_person = reactor.get_current_person(max_age=35.0)
+                        active_role = active_person["role"] if active_person else "owner"
+                        speaker_hint = build_speaker_hint(active_person)
                         if text:
                             clean_text = normalize_text(text)
                             cmd_act = parse_voice_command(text) if (motion and motion.enabled) else None
                             if motion and motion.is_busy():
                                 if cmd_act == "stop":
                                     motion.trigger("stop")
-                                    reactor.voice_event(text, *COMMAND_REPLIES["stop"])
+                                    reactor.voice_event(text, *get_command_reply("stop", active_role))
                                 else:
                                     print(f"VOICE 動作中スキップ=「{text}」", flush=True)
                                 continue
                             if cmd_act is not None and not (shiritori.active and cmd_act == "stop"):
                                 started = motion.trigger(cmd_act)
                                 if started:
-                                    reactor.voice_event(text, *COMMAND_REPLIES[cmd_act])
+                                    reactor.voice_event(text, *get_command_reply(cmd_act, active_role))
+                                continue
+                            if speaker_matcher is not None and wants_speaker_check(text):
+                                if spk_res and spk_res.get("matched") and spk_res.get("name"):
+                                    s_who = spk_res.get("speak_name") or spk_res["name"]
+                                    s_msg = (
+                                        f"あ、{s_who}のお声ですね！ちゃんと分かりますよ。"
+                                        if spk_res.get("role") == "guest"
+                                        else f"あ、{s_who}の声や！お声でもちゃんと分かるでー。"
+                                    )
+                                    reactor.voice_event(text, s_msg, "VOICE_HAPPY", True)
+                                elif spk_res and spk_res.get("reason") == "too_short":
+                                    reactor.voice_event(
+                                        text,
+                                        "ちょっと短くて聞き分けられへんかったわぁ。もう一声長めに話してな。",
+                                        "VOICE_WARN",
+                                        False,
+                                    )
+                                elif spk_res and spk_res.get("reason") == "no_profile":
+                                    reactor.voice_event(
+                                        text,
+                                        "まだお声が登録されてへんみたいやなぁ。",
+                                        "VOICE_LISTEN",
+                                        False,
+                                    )
+                                else:
+                                    reactor.voice_event(
+                                        text,
+                                        "うーん、まだ声は登録されてへんみたいやなぁ。",
+                                        "VOICE_LISTEN",
+                                        False,
+                                    )
                                 continue
                             action = "none"
                             if shiritori.active:
@@ -1882,6 +2170,7 @@ def voice_loop_scribe(
                                         )
                                 else:
                                     reply = shiritori.handle(text)
+                                    reactor.game_active = shiritori.active
                                     print(
                                         f"SHIRITORI 進行中 expected={shiritori.expected} used={len(shiritori.used)}",
                                         flush=True,
@@ -1891,10 +2180,60 @@ def voice_loop_scribe(
                                 and not any(k in clean_text for k in ("もういい", "やめ", "おわり", "終わり", "しない"))
                             ):
                                 reply = shiritori.start()
+                                reactor.game_active = True
                                 print(
                                     f"SHIRITORI 開始 expected={shiritori.expected}",
                                     flush=True,
                                 )
+                            elif face_matcher is not None and wants_face_check(text, face_matcher.known_names):
+                                if reactor.find_busy or (motion and motion.is_busy()):
+                                    reactor.voice_event(text, "今ちょうど動いてるから、ちょっと待ってな。", "VOICE_LISTEN", False)
+                                    continue
+                                if reactor.led is not None:
+                                    reactor.led.set_event("VOICE_LISTEN")
+                                try:
+                                    img_f = capture_csi_jpeg_bytes(timeout_ms=500)
+                                    res = face_matcher.match_jpeg_bytes(img_f)
+                                    print(
+                                        f"FACE CHECK faces={res['faces']} matched={res['matched']} "
+                                        f"name={res.get('name','')} role={res.get('role','')} "
+                                        f"score={res['score']:.3f} sec={res.get('second_score', 0.0):.3f} "
+                                        f"conf={res['det_conf']:.2f} thr={res['threshold']:.3f} infer={res['elapsed_ms']:.0f}ms",
+                                        flush=True,
+                                    )
+                                    if res["matched"] and res.get("name"):
+                                        who = res["name"]
+                                        say_who = res.get("speak_name") or who
+                                        reactor.set_current_person(who, say_who, res.get("role", "owner"), "face")
+                                        msg = (
+                                            f"あ、{say_who}やんか！ちゃんとお顔わかるでー！"
+                                            if res.get("role") == "owner"
+                                            else f"あ、{say_who}やんか！お疲れさまですー。"
+                                        )
+                                        reactor.voice_event(text, msg, "VOICE_HAPPY", True)
+                                    elif res["faces"] > 0:
+                                        reactor.voice_event(
+                                            text,
+                                            "うーん、まだ登録してへん人みたいやなぁ。",
+                                            "VOICE_LISTEN",
+                                            False,
+                                        )
+                                    else:
+                                        reactor.voice_event(
+                                            text,
+                                            "今は誰のお顔も見えへんわぁ。もう少しこっち向いてな。",
+                                            "VOICE_WARN",
+                                            False,
+                                        )
+                                except Exception as exc:
+                                    print(f"FACE CHECK エラー: {exc}", flush=True)
+                                    reactor.voice_event(
+                                        text,
+                                        "お顔うまく見えへんかったわぁ。もう一回言ってな。",
+                                        "VOICE_WARN",
+                                        False,
+                                    )
+                                continue
                             elif brain is not None:
                                 find_tgt = extract_find_target(text) if enable_vision else None
                                 if find_tgt is not None:
@@ -1924,6 +2263,7 @@ def voice_loop_scribe(
                                             continue
                                         if j_r == "shiritori" and j_rc >= 0.70:
                                             reply = shiritori.start()
+                                            reactor.game_active = True
                                             print(f"SHIRITORI 開始 (JEV) expected={shiritori.expected}", flush=True)
                                             reactor.voice_event(text, *reply)
                                             continue
@@ -1936,7 +2276,7 @@ def voice_loop_scribe(
                                         ):
                                             started = motion.trigger(j_a)
                                             if started:
-                                                reactor.voice_event(text, *COMMAND_REPLIES[j_a])
+                                                reactor.voice_event(text, *get_command_reply(j_a, active_role))
                                             continue
                                         jev_route = j_r
                                         jev_vis = (j_r == "vision" and j_rc >= 0.55) or (j_vn >= 0.65)
@@ -1957,14 +2297,14 @@ def voice_loop_scribe(
                                         continue
                                     reactor.voice_event(
                                         text,
-                                        "うーん、ちょっとじっくり考えてみるわぁ。",
+                                        "うーん、ちょっとじっくり考えてみますね。" if active_role == "guest" else "うーん、ちょっとじっくり考えてみるわぁ。",
                                         "VOICE_LISTEN",
                                         False,
                                     )
                                     if motion and motion.enabled and not motion.is_busy():
                                         motion.trigger("think")
                                     threading.Thread(
-                                        target=run_deep_async, args=(text,), daemon=True
+                                        target=run_deep_async, args=(text, speaker_hint), daemon=True
                                     ).start()
                                     continue
                                 img_bytes = None
@@ -1990,7 +2330,7 @@ def voice_loop_scribe(
                                 try:
                                     t1 = monotonic()
                                     r_text, led_k, wag_f, action = brain.reply(
-                                        text, image_bytes=img_bytes
+                                        text, image_bytes=img_bytes, system_extra=speaker_hint
                                     )
                                     if img_bytes is not None:
                                         action = "none"
@@ -2066,6 +2406,14 @@ def main():
     p.add_argument("--no-led", action="store_true")
     p.add_argument("--enable-walk", action="store_true", help="音声コマンドによる歩行・姿勢動作を有効化")
     p.add_argument("--enable-vision", action="store_true", help="CSIカメラ画像認識(Gemini Vision)を有効化")
+    p.add_argument("--enable-face", action="store_true", help="完全ローカル顔認識(YuNet+SFace)を有効化")
+    p.add_argument("--face-profile", default=str(Path.home() / ".config" / "tacopi" / "face_owner.json"))
+    p.add_argument("--face-interval", type=float, default=2.5)
+    p.add_argument("--face-cooldown", type=float, default=90.0)
+    p.add_argument("--face-threshold", type=float, default=None)
+    p.add_argument("--enable-speaker", action="store_true", help="完全ローカル話者認識(sherpa-onnx CAM++)による敬語/タメ口・呼び名自動切替を有効化")
+    p.add_argument("--speaker-profile", default=str(Path.home() / ".config" / "tacopi" / "voice_speakers.json"))
+    p.add_argument("--speaker-threshold", type=float, default=None)
     p.add_argument("--enable-idle", action="store_true", help="静かなときの自律アイドル挙動を有効化")
     p.add_argument("--idle-min", type=float, default=22.0)
     p.add_argument("--idle-max", type=float, default=45.0)
@@ -2156,6 +2504,44 @@ def main():
         )
     if args.enable_vision:
         print("画像認識ON (ov5647 rpicam-still -> Gemini Vision、一時ファイル即削除)", flush=True)
+    face_matcher = None
+    if args.enable_face:
+        try:
+            from tacopi_face import LocalFaceMatcher
+
+            face_matcher = LocalFaceMatcher(
+                profile_path=args.face_profile,
+                threshold_override=args.face_threshold,
+            )
+            if face_matcher.profile is None:
+                print(f"顔認識スキップ: 登録プロファイルがありません ({args.face_profile})", flush=True)
+                face_matcher = None
+            else:
+                total_embs = sum(len(p["embeddings"]) for p in face_matcher.people)
+                print(
+                    f"ローカル顔認識ON (YuNet+SFace, people={len(face_matcher.people)}, embs={total_embs}, thr={face_matcher.threshold:.3f})",
+                    flush=True,
+                )
+        except Exception as exc:
+            print(f"顔認識初期化失敗: {exc}", flush=True)
+            face_matcher = None
+    speaker_matcher = None
+    if args.enable_speaker:
+        try:
+            from tacopi_speaker import LocalSpeakerMatcher
+
+            speaker_matcher = LocalSpeakerMatcher(
+                profile_path=args.speaker_profile,
+                threshold_override=args.speaker_threshold,
+            )
+            spk_embs = sum(len(p["embeddings"]) for p in speaker_matcher.people)
+            print(
+                f"ローカル話者認識ON (CAM++, people={len(speaker_matcher.people)}, embs={spk_embs}, thr={speaker_matcher.threshold:.3f}・自動リロード有効)",
+                flush=True,
+            )
+        except Exception as exc:
+            print(f"話者認識初期化失敗: {exc}", flush=True)
+            speaker_matcher = None
     touch = DualTouch("D2", "D3")
     if args.stt == "scribe":
         voice_thread = threading.Thread(
@@ -2171,6 +2557,8 @@ def main():
                 motion,
                 args.enable_vision,
                 jev,
+                face_matcher,
+                speaker_matcher,
             ),
             daemon=True,
         )
@@ -2181,6 +2569,19 @@ def main():
             daemon=True,
         )
     voice_thread.start()
+    if face_matcher is not None:
+        threading.Thread(
+            target=face_watch_loop,
+            args=(
+                stop_event,
+                reactor,
+                motion,
+                face_matcher,
+                args.face_interval,
+                args.face_cooldown,
+            ),
+            daemon=True,
+        ).start()
     if args.enable_idle:
         threading.Thread(
             target=idle_loop,
