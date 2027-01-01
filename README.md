@@ -4,7 +4,7 @@ SunFounder PiDog の四脚ロボットを使って、角度の指令が脚の動
 
 **[開発の引き継ぎと次の実験](HANDOFF.md)** · [歩行の記録](experiments/02-walking.md) · [箱の測距データ](experiments/03-sweep.md) · [カメラと音声](experiments/04-peripherals.md) · [トロット低電圧・10周期・左後脚比較](experiments/05-trot-and-power.md) · [タッチ＋LED連動・トロット初動作・P8切り分け](experiments/06-touch-led-and-trot.md) · [3段AI音声会話とDNS 5秒遅延解消](experiments/07-voice-ai.md) · [P8交換後・校正・直進トリム・音声コマンド＆画像認識](experiments/08-gait-calibration-and-voice-control.md)
 
-`P8` 交換と内蔵カメラ（`ov5647`）復旧後、硬い床での対角接地校正（`(0.0, 3.25, 3.25, 0.0)`）と直進トリム（`right_scale=0.915`）でほぼ直進の高速ウォーク（`1.95s/周期`, `10/10`, `min_V=8.292V`, `throttled=0x0`）およびミニトロット `8/8` 初完走を確認しました。さらに `robot_hat_v5x` のスピーカー制御ピン（`GPIO 12`）を修正し、`eleven_v4_turbo`（`pcm_48000` 直再生）＋ **`Jev` × `gemini-4-carbon` 非同期ルーター**＋関西弁の音声コマンド30種＋カメラ画像認識・3方向探索・自律アイドル挙動・首ピッチ基準 `+45°` 修正・**完全ローカル顔認識（YuNet＋SFace）＆話者認識（CAM++）＋会話式自動登録モード＋充電「えさ」／腹減り監視＆LLM一言生成（`temperature=1.0`）**まで実機で確認しました。
+`P8` 交換と内蔵カメラ（`ov5647`）復旧後、硬い床での対角接地校正（`(0.0, 3.25, 3.25, 0.0)`）と直進トリム（`right_scale=0.915`）でほぼ直進の高速ウォーク（`1.95s/周期`, `10/10`, `min_V=8.292V`, `throttled=0x0`）およびミニトロット `8/8` 初完走を確認しました。さらに `robot_hat_v5x` のスピーカー制御ピン（`GPIO 12`）を修正し、`eleven_v4_turbo`（`pcm_48000` 直再生）＋ **`Jev` × `gemini-4-carbon` 非同期ルーター**＋関西弁の音声コマンド30種＋カメラ画像認識・3方向探索・自律アイドル挙動・首ピッチ基準 `+45°` 修正・**完全ローカル顔認識（YuNet＋SFace）＆話者認識（CAM++）＋会話式自動登録モード＋充電「えさ」／腹減り監視＆LLM一言生成（`temperature=1.0`）＋外部 `.speech.lock` ミュート／Gemini単独移動抑止／アイドル中の声掛け優先**まで実機で確認しました。
 
 ## 01　0度を指示すると、信号は何秒オンになる？
 

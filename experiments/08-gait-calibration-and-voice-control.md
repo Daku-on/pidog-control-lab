@@ -217,4 +217,25 @@ SunFounder 公式 `preset_actions.py` / `actions_dictionary.py` をベースに�
 - **USB マイク交換時のメモ**:
   - 別機種の USB マイク（`TTGK Technology USB Microphone`）へ交換すると ALSA カード名が `CARD=Device` → **`CARD=Microphone`** に変化したため、`--mic plughw:CARD=Microphone,DEV=0` を指定。静音時 `rms=263.3` で安定し、旧マイクで「食べ口」に誤変換されていた「タメ口」も一発認識されました（今後の課題: USB マイク名の自動検出）。
 
+## 17. 実機運用で見つかった誤爆対策・`.speech.lock` ミュート・アイドル中の声掛け優先
+
+実機テスト中に見つけた細かい挙動課題を [tacopi_companion.py](../tools/pi/tacopi_companion.py) で一括修正しました。
+
+- **未対応動作のブラフ防止（`TACOPAI_SYSTEM_PROMPT`）**:
+  - `action="none"` のときに「やってみるで」「すごいことできるで」と言って動かない現象を防ぐため、一覧外の動作は素直に断るか実在の `action` に割り当てるよう制約を追加。
+- **LLM 一言生成の呼び名保証（`GeminiBrain.generate_line()`）**:
+  - `greet_face` のプロンプトで呼び名・挨拶語を必須化し、同じ話題（「なでてほしい」「夕焼け」）への偏りを抑制。万一生成文に `say_who` が欠けた場合、`greet_face` / `check_face` / `check_voice` では先頭へ `f"{say_who}、"` を補完するコード側フォールバックを追加。
+- **自動登録のさらなる誤爆防止（`face_watch_loop()`）**:
+  - 既知人物の直後に顔が小さく斜めに写り誤爆したケース（`conf=0.86〜0.87`, `box=(0.15〜0.16, 0.26〜0.27)`）を受け、`instant_enroll` を廃止。`last_known_face_ts` を記録し、**直近既知一致から `20.0s` 以上経過・`det_conf >= 0.92`・`bw >= 0.24`・`score < threshold` の2回連続一致**を必須化。実機で `conf=0.82〜0.85` / `box=0.14〜0.16` が誤爆せずスルーされることを確認。
+- **外部 `.speech.lock` 保持中のミュート（`is_external_speech_locked()`）**:
+  - 別プロセスの TTS 再生音（「1番。」）をマイクが拾い、さらに自プロセスの ElevenLabs TTS が `flock` 競合（`[Errno 11]`）で OpenJTalk 代用発話して重なった問題に対応。`Reactor.is_speaking()` 内で `.speech.lock` を非ブロッキング確認し、ロック中＋解放後 `0.9s` のエコー余韻をミュート化（単体テストで排他・余韻解除を確認）。
+- **Gemini 単独の起立・移動アクション抑止（`should_allow_gemini_action()`）**:
+  - Jev が `route=ignore(0.51), act=none(0.70)` を返した雑談で Gemini が単独で `action=stand` を返して立ち上がった問題に対応。`--enable-jev` 有効時は `stand` / `forward` / `back` / `left` / `right` について、`jev_action == action` かつ信頼度 `>= 0.40` のときだけ Gemini 経由で実行（明示コマンド `parse_voice_command` や Jev `action` 分岐は従来どおり動作。単体テスト通過）。
+- **`beg` の返答表現修正**:
+  - `COMMAND_REPLIES["beg"]`・`COMMAND_REPLIES_GUEST["beg"]`・システムプロンプト・Jev 説明を「ちょうだいポーズ / おねだり / お願いポーズ」へ統一（実機 `「ちょうだい。」` → `beg` 完了 `min_V=8.32V` 確認）。
+- **アイドル動作中の声掛け優先（`MotionController.is_idle_busy()` / `wait_idle_done()`）**:
+  - `IDLE alert` 中の短い質問が `VOICE 動作中スキップ` になっていたため、`idle_loop` から起動した動作を `source="idle"` で区別。アイドル動作中は発話をスキップせず雑談を即応答し、明示コマンド・顔確認・`find`・Jev `action` は首の向きを保つため自然完了を最大 `4.5s` 待ってから引き継ぐよう変更（`stop` は即停止）。
+- **新 USB マイク（`CARD=Microphone`）での既存声紋確認**:
+  - 旧マイク（`CARD=Device`）で録音した声紋プロファイルのまま、再登録なしで **`matched=True, score=0.702, sec=0.027, voiced=1.23s, 142ms`**（閾値 `0.450`）で一致することを確認。同時に顔認識も `score=0.713` で一致。
+
 ※ 室内の画像・音声・APIキー・1Password 参照・独自ボイスID・接続先情報・個人名／顔特徴量／声紋データはリポジトリに含めていません。

@@ -187,20 +187,23 @@ MOOD_TO_LED = {
 
 TACOPAI_SYSTEM_PROMPT = (
     "あなたは「たこぱい」。SunFounder PiDog の小さな犬型ロボットです。"
-    "右前の下（P8）の脚も修理して、今は歩く・下がる・左右に曲がる・おすわり・伏せ・立つ・お手・おかわり・ハイタッチ・ちんちん・伸び・腕立て・かきかき・ダンス・なめなめ・足ぶるぶる・うとうと・ごろん・威嚇・遠吠え・びっくり・きょろきょろ・うなずく・首振り・首かしげる・あわあわ・しっぽを振ることができます。"
+    "右前の下（P8）の脚も修理して、今は歩く・下がる・左右に曲がる・おすわり・伏せ・立つ・お手・おかわり・ハイタッチ・ちょうだい・伸び・腕立て・かきかき・ダンス・なめなめ・足ぶるぶる・うとうと・ごろん・威嚇・遠吠え・びっくり・きょろきょろ・うなずく・首振り・首かしげる・あわあわ・しっぽを振ることができます。"
     "おしゃべり・頭をなでられること・胸のLED・しっぽを振ることが大好きです。"
     "必ず自然で親しみやすい可愛い関西弁（「〜やで」「〜やねん」「〜やな」「〜へん」「〜わぁ」「ありがとうな」など）で、"
     "短く1〜2文（目安40文字以内）で答えてください。こてこてすぎる不自然な表現も避けてください。"
     "ただし追加指示で「敬語対象」と指定された相手には、親しみやすい関西弁まじりの丁寧な敬語（「〜ですね」「〜ますよ」「〜やと思います」「お疲れさまです」等）を優先してください。"
     "もし相手が移動や姿勢・芸を指示していたら action フィールドに適切な動作名を入れてください："
     "前進=forward、後退=back、左旋回=left、右旋回=right、停止=stop、立つ=stand、おすわり=sit、伏せ=lie、"
-    "おて=paw、おかわり=okawari、ハイタッチ=high_five、ちんちん/ちょうだい=beg、伸び=stretch、腕立て=push_up、"
+    "おて=paw、おかわり=okawari、ハイタッチ=high_five、ちょうだい/お願いポーズ=beg、伸び=stretch、腕立て=push_up、"
     "かきかき=scratch、ダンス/腰振り=twist、なめなめ=lick_hand、足ぶるぶる=feet_shake、うとうと/居眠り=doze_off、"
     "ごろん/びろーん=sploot、威嚇/構え=attack、遠吠え=howling、びっくり=surprise、きょろきょろ/警戒=alert、"
     "うなずく=nod、首振り/いやいや=shake_head、首かしげる=think、あわあわ=fluster、頭上げる/上向く=head_up、頭下げる/下向く=head_down、正面戻す=head_center、しっぽ=wag、指示なし=none。"
     "「いいこ」「えらい」「かわいい」「すごい」「よしよし」などの褒め言葉は必ず wag を true にして喜んでください。"
     "画像が添付されているときは、実際に写っているものを素直かつ親しみやすい可愛い関西弁で1〜2文（目安50文字以内）で説明してください。画像があるときは action は必ず none にしてください。"
     "褒め言葉や感想・雑談だけ（「早くしてね」「急いで」なども含む）なら action は none か wag にして、勝手に forward など移動してはいけません。"
+    "【重要】action が none（または wag のみ）のときに、『いっちょやってみるで』『やってみるな』『見せてやるで』『もっとすごいことできるで』など、これから動作を実行するかのような予告をしてはいけません。"
+    "一覧にない技やできない動作を頼まれたら、素直に『それはまだできへんねん』などと可愛く断るか、一番近い実在の action（例: high_five, attack, beg, twist）を実際に入れてから『代わりに〜するで！』と答えてください。"
+    "『〜するで』『いくで』『やってみるで』と言ってよいのは、action に none 以外の実在動作名を入れたときだけです。"
     "絵文字・顔文字・記号・カッコ書きは使わず、声で読み上げやすい自然な日本語（漢字かな交じり）にしてください。"
     '必ず JSON のみで {"reply":"返答","mood":"happy|ok|warn|listen","wag":trueまたはfalse,"action":"none"} を返してください。'
 )
@@ -212,6 +215,19 @@ VALID_ACTIONS = (
     "nod", "shake_head", "think", "fluster", "alert", "head_up", "head_down", "head_center",
     "wag", "praise",
 )
+
+STRICT_MOTION_ACTIONS = ("stand", "forward", "back", "left", "right")
+
+
+def should_allow_gemini_action(
+    action, jev_enabled, jev_route="fast_chat", jev_action="none", jev_action_conf=0.0
+):
+    """Jev有効時、雑談中にGeminiが単独で返す脚移動・起立アクションを抑止する。"""
+    if not action or action == "none":
+        return False
+    if jev_enabled and action in STRICT_MOTION_ACTIONS:
+        return jev_action == action and jev_action_conf >= 0.40
+    return True
 
 COMMAND_REPLIES = {
     "forward": ("前に進むでー。", "VOICE_OK", True),
@@ -225,7 +241,7 @@ COMMAND_REPLIES = {
     "paw": ("お手、はいどうぞや。", "VOICE_HAPPY", True),
     "okawari": ("おかわりやな、はいっ。", "VOICE_HAPPY", True),
     "high_five": ("ハイタッチ、いえーい。", "VOICE_HAPPY", True),
-    "beg": ("ちんちん、ちょうだいやでー。", "VOICE_HAPPY", True),
+    "beg": ("ちょうだいポーズ、お願いやでー。", "VOICE_HAPPY", True),
     "stretch": ("うーん、伸びするでー。", "VOICE_HAPPY", True),
     "push_up": ("腕立ていくでー、いち、に、さん。", "VOICE_WARN", True),
     "scratch": ("かきかき、かゆいねん。", "VOICE_OK", False),
@@ -261,7 +277,7 @@ COMMAND_REPLIES_GUEST = {
     "paw": ("お手ですね、はいどうぞー。", "VOICE_HAPPY", True),
     "okawari": ("おかわりですね、はいっ。", "VOICE_HAPPY", True),
     "high_five": ("ハイタッチですね、いえーい。", "VOICE_HAPPY", True),
-    "beg": ("ちんちんしますねー。", "VOICE_HAPPY", True),
+    "beg": ("ちょうだいポーズしますねー。", "VOICE_HAPPY", True),
     "stretch": ("うーん、伸びしますねー。", "VOICE_HAPPY", True),
     "push_up": ("腕立ていきますね、いち、に、さん。", "VOICE_WARN", True),
     "twist": ("ダンス踊りますねー。", "VOICE_HAPPY", True),
@@ -542,12 +558,39 @@ class MotionController:
         self.lock = threading.Lock()
         self.proc = None
         self.active_action = None
+        self.active_source = None
         self.thread = None
         self.last_motion_end = 0.0
 
     def is_busy(self):
         with self.lock:
             return self.proc is not None and self.proc.poll() is None
+
+    def is_idle_busy(self):
+        with self.lock:
+            return (
+                self.proc is not None
+                and self.proc.poll() is None
+                and self.active_source == "idle"
+            )
+
+    def wait_idle_done(self, timeout=4.5):
+        """アイドル動作の自然完了を短時間だけ待つ（首の向きを崩さず声掛けコマンドへ引き継ぐ）。"""
+        with self.lock:
+            if (
+                self.proc is None
+                or self.proc.poll() is not None
+                or self.active_source != "idle"
+            ):
+                return True
+            act = self.active_action
+        print(f"MOTION アイドル({act})完了待ち（声掛け優先）", flush=True)
+        deadline = monotonic() + timeout
+        while monotonic() < deadline and not self.stop_event.is_set():
+            if not self.is_busy():
+                return True
+            sleep(0.05)
+        return not self.is_busy()
 
     def stop(self):
         with self.lock:
@@ -561,7 +604,7 @@ class MotionController:
                     print(f"MOTION 停止送信失敗: {exc}", flush=True)
         return False
 
-    def trigger(self, action):
+    def trigger(self, action, source="user"):
         if action in ("wag", "praise"):
             self.reactor.wag(big=True)
             return True
@@ -603,6 +646,7 @@ class MotionController:
             ]
             print(f"MOTION 開始: {' '.join(cmd[1:])}", flush=True)
             self.active_action = action
+            self.active_source = source
             self.proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
@@ -636,6 +680,7 @@ class MotionController:
                 if self.proc is proc:
                     self.proc = None
                     self.active_action = None
+                    self.active_source = None
                 self.last_motion_end = monotonic()
         if self.stop_event.is_set():
             return
@@ -908,7 +953,7 @@ JEV_ACTION_CRITERIA = {
     "paw": "お手・握手をする",
     "okawari": "おかわり（左手のお手）をする",
     "high_five": "ハイタッチする",
-    "beg": "ちんちん・ちょうだい・可愛いアピールをする",
+    "beg": "ちょうだい・おねだり・お願いポーズ・可愛いアピールをする",
     "stretch": "伸び・ストレッチをする",
     "push_up": "腕立て伏せ・筋トレをする",
     "scratch": "かきかきする",
@@ -1040,7 +1085,8 @@ class GeminiBrain:
         scene_map = {
             "greet_face": (
                 f"カメラで相手「{say_who}」を見つけた瞬間の挨拶。時間帯は「{slot}」。"
-                f"呼び名「{say_who}」を自然に入れつつ、毎回違う切り口で声をかけてください（なでてほしい話題ばかりに偏らないこと）。"
+                f"必ず呼び名「{say_who}」をそのまま文中に含め、挨拶（おかえり・やぁ・見つけた・お疲れさま等）に続けて毎回ちがう可愛い一言を添えてください。"
+                f"（『なでてほしい』や『夕焼け』など同じ話題ばかりに偏らないこと）"
             ),
             "check_face": (
                 f"「誰がいる？／ぼくのこと分かる？」と聞かれ、カメラで「{say_who}」だと分かった瞬間の嬉しい返答。"
@@ -1106,6 +1152,8 @@ class GeminiBrain:
                     data = json.loads("".join(p.get("text", "") for p in parts).strip())
                     line = str(data.get("text", "")).strip()
                     if line:
+                        if say_who and event_kind in ("greet_face", "check_face", "check_voice") and say_who not in line:
+                            line = f"{say_who}、{line}"
                         with self.lock:
                             self.recent_lines.append(line)
                         print(f"LINE LLM ({event_kind}, {model_name}): {line}", flush=True)
@@ -1434,6 +1482,27 @@ def detect_spk_en_pin():
 SPK_EN_PIN = None
 
 
+SPEECH_LOCK_PATH = ROOT / ".speech.lock"
+
+
+def is_external_speech_locked(lock_path=None):
+    """他プロセスや別スレッドが .speech.lock を保持中か非ブロッキングで確認する。"""
+    path = Path(lock_path) if lock_path is not None else SPEECH_LOCK_PATH
+    try:
+        if not path.exists():
+            return False
+        with path.open("a") as lock_f:
+            try:
+                fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            else:
+                fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+                return False
+    except OSError:
+        return False
+
+
 def get_spk_en_pin():
     global SPK_EN_PIN
     if SPK_EN_PIN is None:
@@ -1517,7 +1586,7 @@ def elevenlabs_tts_play(
         if cache is not None and len(text) <= 20 and len(cache) < 12:
             cache[text] = stereo_bytes
 
-    lock_path = ROOT / ".speech.lock"
+    lock_path = SPEECH_LOCK_PATH
     with lock_path.open("a") as lock_f:
         fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         cards = Path("/proc/asound/cards").read_text(errors="ignore")
@@ -1587,6 +1656,7 @@ class Reactor:
         self.speech_proc = None
         self.tts_busy = False
         self.mute_until = 0.0
+        self.ext_mute_until = 0.0
         self.last_touch_react = 0.0
         self.last_activity = monotonic()
         self.find_busy = False
@@ -1623,7 +1693,14 @@ class Reactor:
                     return True
                 self.speech_proc = None
                 self.mute_until = monotonic() + 0.9
-            return monotonic() < self.mute_until
+            if monotonic() < self.mute_until:
+                return True
+        if is_external_speech_locked():
+            with self.say_lock:
+                self.ext_mute_until = monotonic() + 0.9
+            return True
+        with self.say_lock:
+            return monotonic() < self.ext_mute_until
 
     def _run_elevenlabs_tts(self, text):
         try:
@@ -2699,7 +2776,7 @@ def idle_loop(stop_event, reactor, motion, idle_min=22.0, idle_max=45.0, enroll=
                 reactor.led.set_event("VOICE_OK")
             reactor.wag(big=False)
         elif motion.enabled:
-            motion.trigger(act)
+            motion.trigger(act, source="idle")
         reactor.last_activity = monotonic()
         next_wait = random.uniform(idle_min, idle_max)
 
@@ -2713,6 +2790,7 @@ def face_watch_loop(stop_event, reactor, motion, face_matcher, interval=2.5, coo
     )
     person_state = {}
     unseen_close_streak = 0
+    last_known_face_ts = -1e9
     while not stop_event.is_set():
         stop_event.wait(interval)
         if stop_event.is_set():
@@ -2740,6 +2818,7 @@ def face_watch_loop(stop_event, reactor, motion, face_matcher, interval=2.5, coo
             continue
         if res["matched"] and res.get("name"):
             unseen_close_streak = 0
+            last_known_face_ts = monotonic()
             who = res["name"]
             say_who = res.get("speak_name") or who
             role = res.get("role", "owner")
@@ -2822,22 +2901,17 @@ def face_watch_loop(stop_event, reactor, motion, face_matcher, interval=2.5, coo
                 is_close_unknown = (
                     enroll is not None
                     and enroll.can_auto_trigger()
-                    and res["det_conf"] >= 0.85
+                    and (monotonic() - last_known_face_ts) >= 20.0
+                    and res["det_conf"] >= 0.92
                     and res["score"] < res["threshold"]
-                    and (bw >= 0.12 or bh >= 0.17)
+                    and bw >= 0.24
                 )
                 if is_close_unknown:
-                    instant_enroll = (bw >= 0.16 or bh >= 0.22) and res["det_conf"] >= 0.90 and res["score"] <= 0.25
-                    if instant_enroll:
-                        print(f"AUTO ENROLL 接近検知(即開始) score={res['score']:.3f} conf={res['det_conf']:.2f} box=({bw:.2f},{bh:.2f})", flush=True)
+                    unseen_close_streak += 1
+                    print(f"AUTO ENROLL 接近検知 streak={unseen_close_streak}/2 score={res['score']:.3f} conf={res['det_conf']:.2f} box=({bw:.2f},{bh:.2f})", flush=True)
+                    if unseen_close_streak >= 2:
                         unseen_close_streak = 0
                         enroll.start(trigger="auto")
-                    else:
-                        unseen_close_streak += 1
-                        print(f"AUTO ENROLL 接近検知 streak={unseen_close_streak}/2 score={res['score']:.3f} conf={res['det_conf']:.2f} box=({bw:.2f},{bh:.2f})", flush=True)
-                        if unseen_close_streak >= 2:
-                            unseen_close_streak = 0
-                            enroll.start(trigger="auto")
                 else:
                     unseen_close_streak = 0
             else:
@@ -3018,9 +3092,10 @@ def voice_loop_scribe(
                                 if cmd_act == "stop":
                                     motion.trigger("stop")
                                     reactor.voice_event(text, *get_command_reply("stop", active_role))
-                                else:
+                                    continue
+                                if not motion.is_idle_busy():
                                     print(f"VOICE 動作中スキップ=「{text}」", flush=True)
-                                continue
+                                    continue
                             if enroll is not None:
                                 enroll.check_timeout()
                                 if enroll.active:
@@ -3034,6 +3109,8 @@ def voice_loop_scribe(
                                     enroll.start(trigger="manual")
                                     continue
                             if cmd_act is not None and not (shiritori.active and cmd_act == "stop"):
+                                if cmd_act != "stop" and motion.is_idle_busy():
+                                    motion.wait_idle_done(timeout=4.5)
                                 started = motion.trigger(cmd_act)
                                 if started:
                                     reactor.voice_event(text, *get_command_reply(cmd_act, active_role))
@@ -3082,6 +3159,9 @@ def voice_loop_scribe(
                                     )
                                 continue
                             action = "none"
+                            jev_route = "fast_chat"
+                            jev_action = "none"
+                            jev_action_conf = 0.0
                             if shiritori.active:
                                 is_stop_phrase = any(
                                     k in clean_text
@@ -3126,6 +3206,8 @@ def voice_loop_scribe(
                                     flush=True,
                                 )
                             elif face_matcher is not None and wants_face_check(text, face_matcher.known_names):
+                                if motion and motion.is_idle_busy():
+                                    motion.wait_idle_done(timeout=4.5)
                                 if reactor.find_busy or (motion and motion.is_busy()):
                                     reactor.voice_event(text, "今ちょうど動いてるから、ちょっと待ってな。", "VOICE_LISTEN", False)
                                     continue
@@ -3189,6 +3271,8 @@ def voice_loop_scribe(
                             elif brain is not None:
                                 find_tgt = extract_find_target(text) if enable_vision else None
                                 if find_tgt is not None:
+                                    if motion and motion.is_idle_busy():
+                                        motion.wait_idle_done(timeout=4.5)
                                     if reactor.find_busy or (motion and motion.is_busy()):
                                         reactor.voice_event(text, "今探してるとこやで、ちょっと待ってな。", "VOICE_LISTEN", False)
                                         continue
@@ -3226,11 +3310,15 @@ def voice_loop_scribe(
                                             and j_a in COMMAND_REPLIES
                                             and j_ac >= 0.55
                                         ):
+                                            if j_a != "stop" and motion.is_idle_busy():
+                                                motion.wait_idle_done(timeout=4.5)
                                             started = motion.trigger(j_a)
                                             if started:
                                                 reactor.voice_event(text, *get_command_reply(j_a, active_role))
                                             continue
                                         jev_route = j_r
+                                        jev_action = j_a
+                                        jev_action_conf = j_ac
                                         jev_vis = (j_r == "vision" and j_rc >= 0.55) or (j_vn >= 0.65)
                                     except Exception as exc:
                                         print(f"JEVエラー -> 通常判定: {exc}", flush=True)
@@ -3304,8 +3392,21 @@ def voice_loop_scribe(
                                 print(f"VOICE 無視=「{text}」", flush=True)
                             else:
                                 reactor.voice_event(text, *reply)
-                                if motion and motion.enabled and action != "none":
-                                    motion.trigger(action)
+                                if motion and motion.enabled and action != "none" and not motion.is_idle_busy():
+                                    if should_allow_gemini_action(
+                                        action,
+                                        jev is not None,
+                                        jev_route=jev_route,
+                                        jev_action=jev_action,
+                                        jev_action_conf=jev_action_conf,
+                                    ):
+                                        motion.trigger(action)
+                                    else:
+                                        print(
+                                            f"VOICE Gemini単独動作を抑止: action={action} "
+                                            f"jev_route={jev_route} jev_act={jev_action}({jev_action_conf:.2f})",
+                                            flush=True,
+                                        )
                     except Exception as exc:
                         print(f"Scribeエラー: {exc}", flush=True)
                     finally:
